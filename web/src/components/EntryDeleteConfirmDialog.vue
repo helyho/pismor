@@ -8,6 +8,7 @@ const props = defineProps<{
   modelValue: boolean
   preview: EntryDeletePreview | null
   loading?: boolean
+  error?: string
 }>()
 
 const emit = defineEmits<{
@@ -49,6 +50,14 @@ function excerpt(text: string): string {
     append-to-body
   >
     <template v-if="preview">
+      <el-alert
+        v-if="error"
+        :title="error"
+        type="error"
+        :closable="false"
+        show-icon
+        class="delete-alert"
+      />
       <el-alert
         title="物理删除，不可恢复。"
         type="error"

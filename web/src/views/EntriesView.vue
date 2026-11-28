@@ -177,7 +177,8 @@ function rowClassName({ row }: { row: EntryListItem }): string {
 }
 
 function onCreateSaved(result: EntryCreateResult): void {
-  page.value = 1
+  // 新条目按 updated_desc 排最前；当前排序/过滤可能让它不可见，先复位筛选
+  reset()
   highlightId.value = result.id ?? null
   if (highlightTimer) clearTimeout(highlightTimer)
   highlightTimer = setTimeout(() => {

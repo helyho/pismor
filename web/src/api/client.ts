@@ -19,6 +19,23 @@ export class ApiError extends Error {
 
 const BASE = '/admin/api'
 
+/** FastAPI/Pydantic 422 的 detail 是数组；转成后端同形状的字段错误，供 ConflictPanel 展示。 */
+function normalizeErrorDetail(detail: unknown): unknown {
+  if (!Array.isArray(detail)) return detail
+  const errors = detail.map((item) => {
+    const record = (item ?? {}) as Record<string, unknown>
+    const loc = Array.isArray(record.loc)
+      ? record.loc.filter((part) => part !== 'body' && part !== 'query')
+      : []
+    return {
+      field: loc.map(String).join('.') || 'request',
+      code: String(record.type ?? 'invalid'),
+      message: String(record.msg ?? '参数校验失败'),
+    }
+  })
+  return { errors, message: errors[0]?.message ?? '请求参数校验失败' }
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (!headers.has('Content-Type') && init.body !== undefined) {
@@ -32,7 +49,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (text) {
       try {
         const parsed = JSON.parse(text)
-        detail = parsed.detail ?? parsed
+        detail = normalizeErrorDetail(parsed.detail ?? parsed)
       } catch {
         detail = text
       }

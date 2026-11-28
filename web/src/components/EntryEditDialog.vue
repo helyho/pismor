@@ -42,6 +42,7 @@ const visible = computed({
 })
 
 const loading = ref(false)
+const loaded = ref(false)
 const checking = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -51,6 +52,15 @@ const previewing = ref(false)
 const deleting = ref(false)
 const deleteVisible = ref(false)
 const deletePreview = ref<EntryDeletePreview | null>(null)
+const deleteError = ref('')
+
+// 抽屉实例被复用，异步响应必须回到发起时的那一条，避免旧响应覆盖新表单
+let requestSeq = 0
+let actionSeq = 0
+
+function targetKey(target: Target | null): string {
+  return target ? `${target.user_source}\u0000${target.user_id}\u0000${target.entry_id}` : ''
+}
 
 const statusLabels: Record<string, string> = {
   pending_review: '待复核',
@@ -91,17 +101,23 @@ function statusLabel(value: string): string {
 }
 
 async function load(): Promise<void> {
-  if (!props.target) return
+  const target = props.target
+  if (!target) return
+  const seq = ++requestSeq
   loading.value = true
+  loaded.value = false
   error.value = ''
   check.value = null
+  // 先清空：请求失败时不能留着上一条记忆的表单，否则保存会写回旧条目
+  form.value = emptyForm()
   try {
     const params = new URLSearchParams({
-      user_source: props.target.user_source,
-      user_id: props.target.user_id,
-      entry_id: props.target.entry_id,
+      user_source: target.user_source,
+      user_id: target.user_id,
+      entry_id: target.entry_id,
     })
     const detail = await api<ReviewDetail>(`/entries/detail?${params.toString()}`)
+    if (seq !== requestSeq || targetKey(props.target) !== targetKey(target)) return
     form.value = {
       user_source: detail.entry.user_source,
       user_id: detail.entry.user_id,
@@ -115,23 +131,30 @@ async function load(): Promise<void> {
       body: detail.entry.body,
       degraded_reason: detail.entry.degraded_reason ?? '',
     }
+    loaded.value = true
   } catch (e) {
+    if (seq !== requestSeq) return
     error.value = formatError(e)
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
   }
 }
 
 async function checkEdit(): Promise<boolean> {
+  if (checking.value) return false
+  const seq = actionSeq
   error.value = ''
   checking.value = true
   try {
-    check.value = await api<EntryEditCheck>('/entries/validate-edit', {
+    const result = await api<EntryEditCheck>('/entries/validate-edit', {
       method: 'POST',
       body: JSON.stringify(form.value),
     })
-    return check.value.ok
+    if (seq !== actionSeq) return false
+    check.value = result
+    return result.ok
   } catch (e) {
+    if (seq !== actionSeq) return false
     error.value = formatError(e)
     return false
   } finally {
@@ -140,19 +163,30 @@ async function checkEdit(): Promise<boolean> {
 }
 
 async function saveEdit(): Promise<void> {
-  const ok = await checkEdit()
-  if (!ok) return
+  if (saving.value || checking.value || !loaded.value) return
+  const target = props.target
+  if (!target || form.value.entry_id !== target.entry_id) {
+    error.value = '表单与当前目标不一致，请重新打开后再保存'
+    return
+  }
+  // 先占位再校验：校验期间双击不会发出第二组 validate + PATCH
   saving.value = true
+  const seq = ++actionSeq
   error.value = ''
   try {
+    const ok = await checkEdit()
+    if (!ok) return
+    if (seq !== actionSeq || targetKey(props.target) !== targetKey(target)) return
     await api('/entries', {
       method: 'PATCH',
       body: JSON.stringify(form.value),
     })
+    if (seq !== actionSeq) return
     ElMessage.success('记忆已更新')
     visible.value = false
     emit('saved')
   } catch (e) {
+    if (seq !== actionSeq) return
     error.value = formatError(e)
     if (e instanceof ApiError) {
       const detail = e.detail as any
@@ -171,21 +205,27 @@ async function saveEdit(): Promise<void> {
 }
 
 async function prepareDelete(): Promise<void> {
-  if (!props.target) return
+  const target = props.target
+  if (!target) return
+  const seq = ++actionSeq
   previewing.value = true
   error.value = ''
+  deleteError.value = ''
   try {
     const params = new URLSearchParams({
-      user_source: props.target.user_source,
-      user_id: props.target.user_id,
-      entry_id: props.target.entry_id,
+      user_source: target.user_source,
+      user_id: target.user_id,
+      entry_id: target.entry_id,
       cascade: 'true',
     })
-    deletePreview.value = await api<EntryDeletePreview>(
+    const preview = await api<EntryDeletePreview>(
       `/entries/delete-preview?${params.toString()}`,
     )
+    if (seq !== actionSeq || targetKey(props.target) !== targetKey(target)) return
+    deletePreview.value = preview
     deleteVisible.value = true
   } catch (e) {
+    if (seq !== actionSeq) return
     error.value = formatError(e)
   } finally {
     previewing.value = false
@@ -193,28 +233,45 @@ async function prepareDelete(): Promise<void> {
 }
 
 async function confirmDelete(cascade: boolean): Promise<void> {
-  if (!props.target || !deletePreview.value) return
+  const target = props.target
+  const preview = deletePreview.value
+  if (!target || !preview) return
+  if (targetKey(props.target) !== targetKey(target)) return
+  const seq = ++actionSeq
   deleting.value = true
   error.value = ''
+  deleteError.value = ''
   try {
     const params = new URLSearchParams({
-      user_source: props.target.user_source,
-      user_id: props.target.user_id,
-      entry_id: props.target.entry_id,
+      user_source: target.user_source,
+      user_id: target.user_id,
+      entry_id: target.entry_id,
       cascade: String(cascade),
-      expected_version: deletePreview.value.target.updated_at,
+      expected_version: preview.target.updated_at,
     })
     const result = await api<{ deleted: string[] }>(`/entries?${params.toString()}`, {
       method: 'DELETE',
     })
+    if (seq !== actionSeq) return
     ElMessage.success(`已删除 ${result.deleted.length} 条`)
     deleteVisible.value = false
     deletePreview.value = null
     visible.value = false
     emit('deleted')
   } catch (e) {
-    error.value = formatError(e)
-    if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
+    if (seq !== actionSeq) return
+    // 确认框是模态的，错误必须显示在框内；抽屉里的错误条会被遮罩挡住
+    deleteError.value = formatError(e)
+    error.value = deleteError.value
+    if (e instanceof ApiError && e.status === 404) {
+      // 目标已被别人删除：关闭并从列表移除，否则抽屉还展示一条不存在的条目
+      deleteVisible.value = false
+      deletePreview.value = null
+      ElMessage.error('条目已不存在，列表已刷新')
+      visible.value = false
+      emit('deleted')
+    } else if (e instanceof ApiError && e.status === 409) {
+      // 级联范围或版本已变化：关闭确认框，让用户重新预览
       deleteVisible.value = false
     }
   } finally {
@@ -225,11 +282,20 @@ async function confirmDelete(cascade: boolean): Promise<void> {
 watch(
   () => [props.modelValue, props.target] as const,
   ([open]) => {
+    // 关闭或换目标：作废所有在途响应，旧请求回来后不再写任何状态
+    actionSeq += 1
+    requestSeq += 1
     if (open) {
+      deleteVisible.value = false
+      deletePreview.value = null
+      deleteError.value = ''
       void load()
     } else {
       deleteVisible.value = false
       deletePreview.value = null
+      deleteError.value = ''
+      loaded.value = false
+      form.value = emptyForm()
     }
   },
   { immediate: true },
@@ -252,7 +318,7 @@ watch(
             {{ form.new_dimension || '维度' }} / {{ form.new_topic || '主题' }}
           </p>
         </div>
-        <el-button text @click="visible = false">关闭</el-button>
+        <el-button text :disabled="saving" @click="visible = false">关闭</el-button>
       </header>
 
       <div class="edit-body">
@@ -334,6 +400,7 @@ watch(
             type="danger"
             text
             :loading="previewing"
+            :disabled="!loaded"
             @click="prepareDelete"
           >
             删除这条记忆
@@ -341,9 +408,13 @@ watch(
           <span class="muted">保存前会自动检查目标键冲突</span>
         </div>
         <div class="edit-footer-actions">
-          <el-button @click="visible = false">取消</el-button>
-          <el-button :loading="checking" @click="checkEdit">检查冲突</el-button>
-          <el-button type="primary" :loading="saving" @click="saveEdit">保存</el-button>
+          <el-button :disabled="saving" @click="visible = false">取消</el-button>
+          <el-button :loading="checking" :disabled="saving || !loaded" @click="checkEdit">
+            检查冲突
+          </el-button>
+          <el-button type="primary" :loading="saving" :disabled="checking || !loaded" @click="saveEdit">
+            保存
+          </el-button>
         </div>
       </footer>
     </div>
@@ -353,6 +424,7 @@ watch(
     v-model="deleteVisible"
     :preview="deletePreview"
     :loading="deleting"
+    :error="deleteError"
     @confirm="confirmDelete"
   />
 </template>

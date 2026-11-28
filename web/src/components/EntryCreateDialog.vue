@@ -39,6 +39,8 @@ const visible = computed({
 const saving = ref(false)
 const checking = ref(false)
 const topics = ref<Record<string, string[]>>({})
+const topicsError = ref('')
+const topicsLoading = ref(false)
 const validate = ref<EntryValidateResult | null>(null)
 // HTTP 错误反馈（ApiError.detail 为 EntryWriteErrorDetail 的各状态子集）
 const httpErrors = ref<Array<FieldError | string> | null>(null)
@@ -67,6 +69,7 @@ function emptyForm(): EntryCreatePayload {
 const form = ref<EntryCreatePayload>(emptyForm())
 const dimensionOptions = computed(() => Object.keys(topics.value))
 const topicOptions = computed(() => topics.value[form.value.dimension] ?? [])
+const topicsReady = computed(() => dimensionOptions.value.length > 0)
 
 const originRefText = computed({
   get: () => form.value.origin_ref ?? '',
@@ -109,14 +112,29 @@ function resetFeedback(): void {
   isServerError.value = false
 }
 
+/** 字段改动后旧的检查结果不再对应当前表单，立即清掉避免误导。 */
+
 async function loadTopics(): Promise<void> {
-  if (dimensionOptions.value.length) return
+  if (topicsLoading.value || dimensionOptions.value.length) return
+  topicsLoading.value = true
+  topicsError.value = ''
   try {
     topics.value = await listEntryTopics()
-  } catch {
+  } catch (e) {
     topics.value = {}
-    httpMessage.value = '词表加载失败，请关闭后重开；字段仍可先行填写'
+    topicsError.value = `词表加载失败：${e instanceof Error ? e.message : String(e)}`
+  } finally {
+    topicsLoading.value = false
   }
+}
+
+/** 保存/检查期间禁止关闭，避免失败提示落在已关闭的抽屉里。 */
+function handleClose(done: () => void): void {
+  if (saving.value || checking.value) {
+    ElMessage.warning('请求进行中，请稍候')
+    return
+  }
+  done()
 }
 
 function onDimensionChange(): void {
@@ -138,7 +156,8 @@ function applyHttpError(error: unknown): void {
     isConflict.value = true
     if (detail && typeof detail !== 'string') {
       httpErrors.value = Array.isArray(detail.errors) ? detail.errors : []
-      existing.value = detail.existing ?? null
+      // 并发竞态时后端可能拿不到 winner，返回空对象：没有 id 就不能展示/跳转
+      existing.value = detail.existing?.id ? detail.existing : null
     } else {
       httpMessage.value = typeof detail === 'string' ? detail : error.message
     }
@@ -168,6 +187,7 @@ function applyHttpError(error: unknown): void {
 }
 
 async function checkCreate(): Promise<void> {
+  if (saving.value || checking.value) return
   checking.value = true
   resetFeedback()
   try {
@@ -192,15 +212,17 @@ async function save(): Promise<void> {
   } catch (error) {
     // 400/409/422/503 均保留表单；503 时 saving 在 finally 复位，保存按钮可直接重试
     applyHttpError(error)
+    if (error instanceof Error && error.message) ElMessage.error(error.message)
   } finally {
     saving.value = false
   }
 }
 
 function gotoEdit(): void {
-  if (!existing.value) return
+  const row = existing.value
+  if (!row?.id) return
   visible.value = false
-  emit('gotoEdit', existing.value, {
+  emit('gotoEdit', row, {
     user_source: form.value.user_source,
     user_id: form.value.user_id,
   })
@@ -216,6 +238,21 @@ watch(
   },
   { immediate: true },
 )
+
+// 任一会影响校验结果的字段变化后，旧的 errors/conflicts 都不再成立
+watch(
+  () => [
+    form.value.user_source,
+    form.value.user_id,
+    form.value.dimension,
+    form.value.topic,
+    form.value.summary,
+    form.value.body,
+    form.value.quote,
+    form.value.confidence,
+  ],
+  resetFeedback,
+)
 </script>
 
 <template>
@@ -225,6 +262,7 @@ watch(
     size="720px"
     class="entry-create-drawer"
     :close-on-click-modal="false"
+    :before-close="handleClose"
   >
     <div class="create-shell">
       <header class="create-head">
@@ -234,10 +272,22 @@ watch(
             保存后立即参与注入；同键（来源 + 用户 + 维度 + 主题）已有记忆会被拒绝。
           </p>
         </div>
-        <el-button text @click="visible = false">关闭</el-button>
+        <el-button text :disabled="saving" @click="visible = false">关闭</el-button>
       </header>
 
       <div class="create-body">
+        <el-alert
+          v-if="topicsError"
+          type="error"
+          :closable="false"
+          show-icon
+          class="create-alert"
+        >
+          <template #title>
+            {{ topicsError }}
+            <el-button text type="primary" size="small" @click="loadTopics">重试</el-button>
+          </template>
+        </el-alert>
         <el-alert
           v-if="isServerError"
           :title="`服务暂不可用，可稍后重试：${httpMessage}`"
@@ -279,6 +329,14 @@ watch(
           </div>
           <el-button type="primary" size="small" @click="gotoEdit">去编辑这条</el-button>
         </div>
+        <el-alert
+          v-else-if="isConflict"
+          title="同键记忆已存在，但未返回详情；请刷新列表后从该条目进入编辑"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="create-alert"
+        />
 
         <el-form label-position="top" class="create-form">
           <div class="form-grid">
@@ -319,9 +377,8 @@ watch(
               <el-select
                 v-model="form.topic"
                 filterable
-                allow-create
                 default-first-option
-                :placeholder="form.dimension ? '选择或输入主题' : '请先选择维度'"
+                :placeholder="form.dimension ? '选择主题' : '请先选择维度'"
                 style="width: 100%"
               >
                 <el-option v-for="item in topicOptions" :key="item" :label="item" :value="item" />
@@ -372,9 +429,13 @@ watch(
       <footer class="create-footer">
         <span class="muted">保存后立即参与注入；依据应为用户原话</span>
         <div class="create-footer-actions">
-          <el-button @click="visible = false">取消</el-button>
-          <el-button :loading="checking" @click="checkCreate">检查冲突</el-button>
-          <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+          <el-button :disabled="saving" @click="visible = false">取消</el-button>
+          <el-button :loading="checking" :disabled="saving || !topicsReady" @click="checkCreate">
+            检查冲突
+          </el-button>
+          <el-button type="primary" :loading="saving" :disabled="!topicsReady" @click="save">
+            保存
+          </el-button>
         </div>
       </footer>
     </div>

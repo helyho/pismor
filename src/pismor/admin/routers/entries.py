@@ -132,6 +132,7 @@ def validate_edit(
             summary=payload.summary,
             body=payload.body,
             degraded_reason=payload.degraded_reason,
+            max_body_chars=settings.pipeline.max_body_chars,
         )
 
 
@@ -169,6 +170,7 @@ def edit_entry(
                 degraded_reason=payload.degraded_reason,
                 vector=vector,
                 vector_requested=embedder is not None,
+                max_body_chars=settings.pipeline.max_body_chars,
             )
             if not result["ok"]:
                 status_code = 409 if result.get("stale") or result.get("conflicts") else 422
@@ -249,6 +251,7 @@ def validate_create(
             body=payload.body,
             quote=payload.quote,
             confidence=payload.confidence,
+            max_body_chars=settings.pipeline.max_body_chars,
         )
         warnings = list(checked.warnings)
         if checked.ok and neighbor_candidates(
@@ -296,6 +299,7 @@ def create_entry_endpoint(
                 embedder=embedder,
                 llm=llm,
                 now=now,
+                max_body_chars=settings.pipeline.max_body_chars,
             )
         except SafetyRejectedError as exc:
             # write_rejected 是写入层基建失败（applied 为空），与安全规则拒绝分开留痕
@@ -317,11 +321,17 @@ def create_entry_endpoint(
                 "message": "语义互斥检查服务暂时不可用，记忆未保存，请稍后重试",
             })
         except EntryExistsError as exc:
+            _audit_rejected(conn, principal, payload, "entry_exists",
+                            display_key(payload.dimension.strip(),
+                                        payload.topic.strip()))
             raise HTTPException(
                 status_code=409,
                 detail={"errors": [exc.message], "existing": exc.existing},
             ) from exc
         except UserDeletedError as exc:
+            _audit_rejected(conn, principal, payload, "user_deleted",
+                            display_key(payload.dimension.strip(),
+                                        payload.topic.strip()))
             raise HTTPException(
                 status_code=409,
                 detail={"errors": [str(exc)]},

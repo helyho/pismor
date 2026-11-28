@@ -68,13 +68,17 @@ def embed_down():
 
 
 def _seed(conn, dimension="preference", status="active", reinforcements=2):
+    # archived 只存在 trace 形态（normal 不得占归档槽位）
+    variant, seq, reason, archived = "normal", 0, None, None
+    if status == "archived":
+        variant, seq, reason, archived = "trace", 1, "superseded", NOW
     conn.execute(
-        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
-        "body,summary,created_at,updated_at,last_reinforced_at,reinforcements,archived_at)"
-        " VALUES ('w','u',?,'lang',?,'0.9',?,'旧值','旧值',"
-        "'2026-01-01','2026-01-01','2026-01-01',?,?)",
-        (dimension, f"{dimension}_lang", status, reinforcements,
-         NOW if status == "archived" else None))
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,variant_seq,"
+        "confidence,status,body,summary,created_at,updated_at,last_reinforced_at,"
+        "degraded_reason,reinforcements,archived_at)"
+        " VALUES ('w','u',?,'lang',?,?,?,'0.9',?,'旧值','旧值',"
+        "'2026-01-01','2026-01-01','2026-01-01',?,?,?)",
+        (dimension, f"{dimension}_lang", variant, seq, status, reason, reinforcements, archived))
     conn.commit()
 
 
@@ -104,7 +108,7 @@ def test_add_writes_entry_and_sources(conn, embedder_stub):
 def test_update_archives_old(conn, embedder_stub, seeded_active):
     apply_actions(conn, "w", "u", [update_action("preference", "lang")],
                   embedder_stub, "text", "e1", NOW)
-    # 轨迹行（topic 加 "~" 前缀+时间戳序号）：旧行完整内容 archived，superseded_by 指向新行 id
+    # 轨迹行（variant=trace、序号递增）：旧行完整内容 archived，superseded_by 指向新行 id
     sup = conn.execute("SELECT * FROM entries WHERE variant='trace'").fetchone()
     assert sup["status"] == "archived" and sup["superseded_by"] == "preference_lang"
     assert sup["archived_at"] == NOW and sup["body"] == "旧值"
@@ -267,11 +271,16 @@ def test_illegal_transition_rejected(conn, seeded_archived, embedder_stub):
                       embedder_stub, "text", "e1", NOW)
 
 
-def test_noop_on_archived_rejected(conn, seeded_archived):
-    # 归档行不参与强化：静默 +1 是“假成功”（永不装配），按非法迁移丢弃
-    with pytest.raises(IllegalTransition):
-        apply_actions(conn, "w", "u", [noop_action("preference", "lang")],
-                      None, "text", "e1", NOW)
+def test_noop_on_archived_skipped(conn, seeded_archived):
+    # 归档行不参与强化：跳过而非抛错，避免整批回滚后重放同批其它候选
+    before = conn.execute(
+        "SELECT reinforcements FROM entries WHERE status='archived'").fetchone()[0]
+    applied = apply_actions(conn, "w", "u", [noop_action("preference", "lang")],
+                            None, "text", "e1", NOW)
+    assert applied == []
+    after = conn.execute(
+        "SELECT reinforcements FROM entries WHERE status='archived'").fetchone()[0]
+    assert after == before
 
 
 def test_illegal_transition_rolls_back_batch(conn, seeded_active, embedder_stub):
@@ -343,6 +352,9 @@ def test_update_twice_creates_distinct_superseded_rows(conn, embedder_stub, seed
 def _seed_row(conn, *, dim="preference", topic="lang", status="active",
               body="旧值", conflict_with=None, updated=NOW, archived_at=None,
               degrad="conflict_lost", variant="normal", variant_seq=0):
+    if status == "archived":
+        variant, variant_seq = "trace", variant_seq or 1
+        degrad, archived_at = "superseded", archived_at or updated
     entry_id = f"{dim}_{topic}" if variant == "normal" else f"{dim}_{topic}_{variant}"
     conn.execute(
         "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,variant_seq,"
@@ -351,7 +363,7 @@ def _seed_row(conn, *, dim="preference", topic="lang", status="active",
         "archived_at) VALUES ('w','u',?,?,?,?,?,0.7,?,?,?,?,?,?,?,?,?)",
         (dim, topic, entry_id, variant, variant_seq, status, body, body[:20],
          "2026-01-01", updated, "2026-01-01",
-         degrad if status == "degraded" else None, conflict_with, archived_at))
+         degrad if status in ("degraded", "archived") else None, conflict_with, archived_at))
     conn.execute(
         "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
         " VALUES (?,'w','u','text','seed','原话','explicit')",
@@ -381,7 +393,7 @@ def test_resolve_conflicts_exact_mark_and_status(conn):
 def test_normal_update_does_not_revive_opponent(conn):
     # M-1：普通演进 UPDATE 只清 conflict_with，不复活冲突对方
     _seed_row(conn, topic="lang",
-              conflict_with=json.dumps(["preference_+lang"]))
+              conflict_with=json.dumps(["preference_lang_conflict"]))
     _seed_row(conn, topic="lang", status="degraded", variant="conflict", variant_seq=1,
               body="相反偏好", conflict_with=json.dumps(["preference_lang"]))
     # 用真实写路径（apply_actions 需要 embedder，传最小 stub）
@@ -393,7 +405,8 @@ def test_normal_update_does_not_revive_opponent(conn):
     main = conn.execute("SELECT status, conflict_with FROM entries WHERE topic='lang' AND variant='normal'").fetchone()
     plus = conn.execute("SELECT status, degraded_reason FROM entries WHERE topic='lang' AND variant='conflict'").fetchone()
     assert main["status"] == "active" and main["conflict_with"] is None
-    assert plus["status"] == "degraded" and plus["degraded_reason"] == "conflict_lost"
+    # 冲突原因已随标记解除：落败方转为普通衰减，而不是永久挂着 conflict_lost
+    assert plus["status"] == "degraded" and plus["degraded_reason"] == "stale"
 
 
 def test_orphan_key_uses_topic_new_and_empty_not_merged(conn):
@@ -607,3 +620,161 @@ def test_conflict_degradation_refreshes_reinforced_at(conn, embedder_stub, seede
     row = conn.execute("SELECT * FROM entries WHERE topic='lang'").fetchone()
     assert row["status"] == "degraded"
     assert row["last_reinforced_at"] == NOW  # seed 时为 2026-01-01
+
+
+def test_orphan_recurrence_updates_last_seen(conn, embedder_stub):
+    """观察区复现必须刷新 last_seen_at：30 天窗口按最近命中算，而不是首次建行时间。"""
+    apply_actions(conn, "w", "u", [orphan_action()], embedder_stub, "text", "e1",
+                  "2026-01-01T00:00:00+08:00")
+    apply_actions(conn, "w", "u", [orphan_action()], embedder_stub, "text", "e2", NOW)
+    row = conn.execute("SELECT * FROM entries").fetchone()
+    assert row["reinforcements"] == 1
+    assert row["last_seen_at"] == NOW
+
+
+def test_orphan_recurrence_updates_last_seen_on_pending(conn, embedder_stub):
+    """同键复核候选占着 normal 槽位：复现只累加，不把 pending 改回观察区。"""
+    conn.execute(
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+        "status,body,summary,created_at,updated_at,last_reinforced_at,topic_new,"
+        "reinforcements) VALUES ('w','u','orphan','用户谈多肉植物养护','pending_x',"
+        "0.9,'pending_review','候选','候选','2026-01-01','2026-01-01','2026-01-01',"
+        "'用户谈多肉植物养护',0)")
+    conn.commit()
+    apply_actions(conn, "w", "u", [orphan_action()], embedder_stub, "text", "e2", NOW)
+    rows = conn.execute("SELECT * FROM entries").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["status"] == "pending_review"
+    assert rows[0]["reinforcements"] == 1
+    assert rows[0]["last_seen_at"] == NOW
+
+
+def test_add_against_taboo_creates_conflict_variant(conn, embedder_stub):
+    """冲突行统一 conflict 变体：同主题 preference 撞 taboo 不得生成 normal+degraded。"""
+    _seed(conn, dimension="taboo", status="active")
+    apply_actions(conn, "w", "u", [add_action()], embedder_stub, "text", "e1", NOW)
+    rows = conn.execute(
+        "SELECT * FROM entries WHERE dimension='preference'").fetchall()
+    assert len(rows) == 1
+    new = rows[0]
+    assert new["variant"] == "conflict"
+    assert new["status"] == "degraded"
+    assert new["degraded_reason"] == "conflict_lost"
+    assert abs(new["confidence"] - 0.72) < 1e-9
+    assert "taboo_lang" in json.loads(new["conflict_with"])
+    taboo = conn.execute(
+        "SELECT conflict_with FROM entries WHERE dimension='taboo'").fetchone()
+    assert new["id"] in json.loads(taboo["conflict_with"])
+
+
+def _seed_pair(conn, *, topic):
+    """构造一对账：normal active 与 conflict degraded 互标。"""
+    normal_id = _seed_row(
+        conn, topic=topic,
+        conflict_with=json.dumps([f"preference_{topic}_conflict"]))
+    conflict_id = _seed_row(
+        conn, topic=topic, status="degraded", variant="conflict", variant_seq=1,
+        conflict_with=json.dumps([f"preference_{topic}"]))
+    return normal_id, conflict_id
+
+
+def test_resolve_conflicts_only_processes_pair_ids(conn):
+    """裁决 A/B 不得连带处理 pair 外的 C：only_ids 之外的行标记与状态原样保留。"""
+    from pismor.pipeline.writer import resolve_conflicts
+    a, b = _seed_pair(conn, topic="lang")
+    c, d = _seed_pair(conn, topic="style")
+    # C 同时标记了 A，旧实现按标记全局扫描会顺手处理 C 并把 D 复活
+    conn.execute("UPDATE entries SET conflict_with=? WHERE id=?",
+                 (json.dumps([a, d]), c))
+    conn.commit()
+    resolve_conflicts(conn, "w", "u", a, NOW, revive=True, only_ids={a, b})
+    rows = {r["id"]: r for r in conn.execute("SELECT * FROM entries").fetchall()}
+    # 中心行自身由调用方清（_update 的 UPDATE 已置空）；resolve 只处理“标记含中心 id”的行
+    assert rows[a]["conflict_with"] == json.dumps([b])
+    assert rows[b]["status"] == "active" and rows[b]["conflict_with"] is None
+    assert rows[c]["conflict_with"] == json.dumps([a, d])
+    assert rows[d]["status"] == "degraded"
+
+
+def test_resolve_conflicts_revive_refreshes_last_reinforced_at(conn):
+    """复活等于重新确认：必须刷新 last_reinforced_at，否则下一轮日批立刻再衰减。"""
+    from pismor.pipeline.writer import resolve_conflicts
+    a, b = _seed_pair(conn, topic="lang")
+    resolve_conflicts(conn, "w", "u", a, NOW, revive=True, only_ids={a, b})
+    row = conn.execute("SELECT * FROM entries WHERE id=?", (b,)).fetchone()
+    assert row["status"] == "active" and row["degraded_reason"] is None
+    assert row["last_reinforced_at"] == NOW and row["conflict_with"] is None
+
+
+def test_resolve_conflicts_non_revive_marks_stale(conn):
+    """普通演进不复活对手：冲突原因解除后转 stale，不再挂着 conflict_lost。"""
+    from pismor.pipeline.writer import resolve_conflicts
+    a, b = _seed_pair(conn, topic="lang")
+    resolve_conflicts(conn, "w", "u", a, NOW, revive=False, clear_pending=True,
+                      only_ids={a, b})
+    row = conn.execute("SELECT * FROM entries WHERE id=?", (b,)).fetchone()
+    assert row["status"] == "degraded" and row["degraded_reason"] == "stale"
+    assert row["conflict_with"] is None
+
+
+def test_resolve_conflicts_archives_orphaned_conflict(conn):
+    """裁决后无标记的 conflict 变体归档，不再永久停在 degraded 占用召回候选。"""
+    from pismor.pipeline.writer import resolve_conflicts
+    a, b = _seed_pair(conn, topic="style")
+    resolve_conflicts(conn, "w", "u", a, NOW, revive=True, only_ids={a, b},
+                      archive_orphans=True)
+    row = conn.execute("SELECT * FROM entries WHERE id=?", (b,)).fetchone()
+    assert row["status"] == "archived"
+    assert row["variant"] == "conflict"
+    assert row["archived_at"] == NOW
+    assert row["conflict_with"] is None
+
+
+def test_merge_into_pending_activates_dst(conn):
+    """合并到待复核目标后必须置 active：否则条目并完仍躺在复核队列等第二次确认。"""
+    from pismor.pipeline.writer import merge_entries
+    src = _seed_row(conn, topic="lang")
+    dst = _seed_row(conn, topic="lang2", status="pending_review")
+
+    assert merge_entries(conn, "w", "u", src_id=src, dst_id=dst, now=NOW)["merged"]
+
+    row = conn.execute("SELECT * FROM entries WHERE id=?", (dst,)).fetchone()
+    assert row["status"] == "active"
+    assert row["variant"] == "normal"
+    assert row["degraded_reason"] is None and row["conflict_with"] is None
+    hist = conn.execute(
+        "SELECT * FROM review_history WHERE entry_id=? AND decision='merge'",
+        (dst,)).fetchone()
+    assert hist is not None and hist["note"] == "dst_activated"
+
+
+def test_merge_moves_pending_clarification_refs(conn):
+    """合并后澄清对里的 src 引用改指 dst，避免用户回答时对端已不存在。"""
+    from pismor.pipeline.writer import merge_entries
+    src = _seed_row(conn, topic="lang")
+    dst = _seed_row(conn, topic="lang2")
+    conn.execute(
+        "INSERT INTO pending_clarifications (user_source,user_id,conflicting_ids,question,issued_at)"
+        " VALUES ('w','u',?, 'q', ?)", (json.dumps([src, "other"]), NOW))
+    conn.commit()
+
+    merge_entries(conn, "w", "u", src_id=src, dst_id=dst, now=NOW)
+
+    ids = conn.execute("SELECT conflicting_ids FROM pending_clarifications").fetchone()[0]
+    # conflict_marks.encode 按 id 排序去重，集合语义与顺序无关
+    assert json.loads(ids) == sorted([dst, "other"])
+
+
+def test_merge_drops_single_ref_clarification(conn):
+    """对端只剩一个已删除引用时，整条澄清已无意义，必须删除而不是留下单元素对。"""
+    from pismor.pipeline.writer import merge_entries
+    src = _seed_row(conn, topic="lang")
+    dst = _seed_row(conn, topic="lang2")
+    conn.execute(
+        "INSERT INTO pending_clarifications (user_source,user_id,conflicting_ids,question,issued_at)"
+        " VALUES ('w','u',?, 'q', ?)", (json.dumps([src]), NOW))
+    conn.commit()
+
+    merge_entries(conn, "w", "u", src_id=src, dst_id=dst, now=NOW)
+
+    assert conn.execute("SELECT COUNT(*) c FROM pending_clarifications").fetchone()["c"] == 0

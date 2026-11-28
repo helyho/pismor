@@ -33,21 +33,39 @@ def test_legacy_v1_db_rejected(tmp_path):
         init_schema(c, vec_dimensions=None)
 
 
-def test_archived_normal_healed_to_trace(conn):
-    """v2 遗留的 normal+archived 占槽位 → init_schema 原地转 trace，同键可再写入。"""
-    conn.execute(
-        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
-        "body,summary,created_at,updated_at,last_reinforced_at,archived_at)"
-        " VALUES ('w','u','preference','lang','old_id',0.9,'archived','a','a',"
-        "'t','t','t','t')")
-    conn.commit()
-    init_schema(conn, vec_dimensions=None)
-    row = conn.execute("SELECT * FROM entries WHERE id='old_id'").fetchone()
-    assert row["variant"] == "trace" and row["variant_seq"] == 1
-    assert row["status"] == "archived"
-    # 槽位已释放：同键 normal 行可插入
-    conn.execute(
-        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
-        "body,summary,created_at,updated_at,last_reinforced_at)"
-        " VALUES ('w','u','preference','lang','new_id',0.9,'active','b','b','t','t','t')")
-    conn.commit()
+def _insert(conn, **over):
+    """绕过默认值造行；CHECK 不变量由数据库兜底。"""
+    row = {
+        "user_source": "w", "user_id": "u", "dimension": "preference",
+        "topic": "lang", "id": "e1", "variant": "normal", "variant_seq": 0,
+        "confidence": 0.9, "status": "active", "body": "a", "summary": "a",
+        "created_at": "t", "updated_at": "t", "last_reinforced_at": "t",
+        "degraded_reason": None, "superseded_by": None, "topic_new": None,
+        "conflict_with": None, "reinforcements": 0, "archived_at": None,
+    }
+    row.update(over)
+    cols = ",".join(row)
+    marks = ",".join("?" * len(row))
+    conn.execute(f"INSERT INTO entries ({cols}) VALUES ({marks})", tuple(row.values()))
+
+
+@pytest.mark.parametrize("over", [
+    {"variant": "normal", "status": "archived", "archived_at": "t"},
+    {"variant": "conflict", "variant_seq": 1, "status": "pending_review"},
+])
+def test_schema_rejects_illegal_status_variant_pairs(conn, over):
+    """normal 不得占 archived 槽位；conflict 不得进复核队列。"""
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert(conn, **over)
+
+
+@pytest.mark.parametrize("over", [
+    {"variant": "trace", "variant_seq": 1, "status": "archived",
+     "degraded_reason": "stale", "archived_at": "t"},
+    {"variant": "trace", "variant_seq": 1, "status": "archived",
+     "degraded_reason": "superseded", "archived_at": None},
+])
+def test_schema_rejects_inconsistent_trace_rows(conn, over):
+    """轨迹行必须 archived + reason=superseded + archived_at 非空。"""
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert(conn, **over)

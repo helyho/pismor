@@ -146,6 +146,7 @@ class ReviewDecisionOut(BaseModel):
     merged_into: str | None = None
     rekeyed_to: str | None = None
     invalid_topic: bool | None = None
+    invalid: str | None = None
 
 
 class UserListItem(BaseModel):

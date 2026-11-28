@@ -75,12 +75,15 @@ def purge_entry(
     require_statuses: tuple[str, ...] | None = None,
     forbid_variants: tuple[str, ...] = (),
     taboo_merge_threshold: int | None = None,
+    expected_cascaded: frozenset[str] | None = None,
 ) -> list[str]:
     """物理删除条目及其附属数据；返回实际删除的 entry id 列表。
 
     - expected_version：目标行 updated_at 的 CAS；失配返回 []，不碰任何附属表。
     - require_statuses / forbid_variants：复核台 remove 的原有准入条件。
     - cascade_conflicts：仅目标为 normal 时生效，连带同维度同主题全部 conflict。
+    - expected_cascaded：管理端预览时展示的级联 id 集合；与当前集合不一致返回 []，
+      由路由提示“条目已变化，请重新预览”。
     """
     row = conn.execute(
         "SELECT id, dimension, topic, variant, status, updated_at"
@@ -104,6 +107,9 @@ def purge_entry(
             " AND variant='conflict'",
             (user_source, user_id, row["dimension"], row["topic"]),
         ).fetchall()
+    if expected_cascaded is not None and frozenset(
+            r["id"] for r in cascaded) != expected_cascaded:
+        return []
 
     if expected_version is not None:
         cur = conn.execute(

@@ -41,7 +41,7 @@ logger = logging.getLogger("mem.writer")
 _ENTRY_COLS = ("user_source,user_id,dimension,topic,id,variant,variant_seq,"
                "confidence,status,body,summary,created_at,updated_at,last_reinforced_at,"
                "degraded_reason,superseded_by,topic_new,conflict_with,reinforcements,"
-               "archived_at")
+               "archived_at,last_seen_at")
 
 # 会写入向量行的 op（与 _add/_update/_conflict 的 append 点一一对应）
 _VECTOR_OPS = ("ADD", "UPDATE", "CONFLICT")
@@ -155,15 +155,21 @@ def _add(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
         return False  # 硬约束（spec §5）：无 quote 的条目拒绝入库
     taboo = _find_taboo(conn, us, uid, c)
     if taboo:
-        # taboo 恒胜：preference 新行直接 degraded(conflict_lost)，taboo 行只补标记
+        # taboo 恒胜：preference 新行以 conflict 变体落库（degraded/conflict_lost），
+        # taboo 行只补标记；不再生成 normal+degraded 的伪冲突行。
         status, reason, confidence = "degraded", "conflict_lost", c["confidence"] * 0.8
         conflict_ids = [taboo["id"]]
+        variant = VARIANT_CONFLICT
+        seq = _next_variant_seq(conn, us, uid, c["dimension"], c["topic"],
+                                VARIANT_CONFLICT)
     else:
         status, reason, confidence = "active", None, c["confidence"]
         conflict_ids = None
+        variant, seq = VARIANT_NORMAL, 0
     entry_id = _insert_entry(conn, us, uid, c, status=status, now=now, origin_type=origin_type,
                              origin_ref=origin_ref, confidence=confidence,
-                             degraded_reason=reason, conflict_with=conflict_ids)
+                             degraded_reason=reason, conflict_with=conflict_ids,
+                             variant=variant, variant_seq=seq)
     if entry_id:
         vectors.append((entry_id, c["body"]))
         if taboo:
@@ -214,7 +220,8 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
     conn.execute(
         f"INSERT INTO entries ({_ENTRY_COLS}) "
         "SELECT user_source,user_id,dimension,topic,?,?,?,confidence,'archived',body,summary,"
-        "created_at,?,last_reinforced_at,'superseded',?,topic_new,conflict_with,reinforcements,? "
+        "created_at,?,last_reinforced_at,'superseded',?,topic_new,conflict_with,reinforcements,?,"
+        "last_seen_at "
         "FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
         " AND variant=?",
         (trace_id, VARIANT_TRACE, trace_seq, now, old["id"], now,
@@ -234,8 +241,11 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
         # M-1：普通演进只清标记，不复活矛盾对方；仅澄清（kind=clarification）可复活。
         # 澄清路径的 pending 删除延后到管线写入成功后（I-17）。
         is_clarification = c.get("kind") == "clarification"
+        partners = set(conflict_marks.decode_or_empty(old["conflict_with"]))
         resolve_conflicts(conn, us, uid, old["id"], now,
-                          revive=is_clarification, clear_pending=not is_clarification)
+                          revive=is_clarification, clear_pending=not is_clarification,
+                          only_ids={old["id"], *partners},
+                          archive_orphans=is_clarification)
     conn.execute(
         "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
         " VALUES (?,?,?,?,?,?,?)",
@@ -272,30 +282,49 @@ def _rekey_conflict_marks(conn, us, uid, old_id, new_id):
             (conflict_marks.rekey(raw, old_id, new_id), row["id"]))
 
 
-def resolve_conflicts(conn, us, uid, entry_id, now, *, revive=False, clear_pending=True):
+def resolve_conflicts(conn, us, uid, entry_id, now, *, revive=False, clear_pending=True,
+                      only_ids=None, archive_orphans=False):
     """矛盾收尾（spec §11 闭环）：按 id 精确清除对方行的 conflict_with 标记。
 
     - 仅存活行（active/degraded）参与，archived 轨迹行原样保留（M-2）；
     - 标记在 Python 侧精确解析（JSON 数组逐项比较），不做 LIKE 子串匹配（M-3）；
-    - revive=True（澄清/人工判定）才把 conflict_lost 的对方恢复 active；普通演进
-      UPDATE 只清标记（M-1）。
+    - only_ids 限定本次裁决的 pair：pair 外的行即使标记含 entry_id 也不处理，
+      避免“裁决 A/B 顺手复活 C 的对手”；
+    - revive=True（澄清/人工判定）才把 conflict_lost 的 conflict 变体恢复 active，
+      并刷新 last_reinforced_at（复活等于重新确认）；普通演进只把冲突原因改为
+      stale，不复活对手（M-1）；
+    - archive_orphans=True 时，清空标记后已无对手的 conflict 变体归档，不再永久
+      停在 degraded。
     须在调用方事务内执行。
     """
     rows = conn.execute(
-        "SELECT id, status, degraded_reason, conflict_with"
+        "SELECT id, variant, status, degraded_reason, conflict_with"
         " FROM entries WHERE user_source=? AND user_id=?"
         " AND status IN ('active','degraded') AND conflict_with IS NOT NULL",
         (us, uid)).fetchall()
     for o in rows:
+        if only_ids is not None and o["id"] not in only_ids:
+            continue
         raw = o["conflict_with"]
         if not conflict_marks.contains(raw, entry_id):
             continue
         new_conflict = conflict_marks.remove(raw, [entry_id])
-        if revive and o["status"] == "degraded" and o["degraded_reason"] == "conflict_lost":
+        is_conflict = o["variant"] == VARIANT_CONFLICT
+        is_lost = o["status"] == "degraded" and o["degraded_reason"] == "conflict_lost"
+        if archive_orphans and is_conflict and is_lost and new_conflict is None:
+            conn.execute(
+                "UPDATE entries SET conflict_with=NULL, status='archived',"
+                " archived_at=?, updated_at=? WHERE id=?",
+                (now, now, o["id"]))
+        elif revive and is_conflict and is_lost:
             conn.execute(
                 "UPDATE entries SET conflict_with=?, status='active', degraded_reason=NULL,"
-                " updated_at=? WHERE id=?",
-                (new_conflict, now, o["id"]))
+                " last_reinforced_at=?, updated_at=? WHERE id=?",
+                (new_conflict, now, now, o["id"]))
+        elif not revive and is_conflict and is_lost:
+            conn.execute(
+                "UPDATE entries SET conflict_with=?, degraded_reason='stale' WHERE id=?",
+                (new_conflict, o["id"]))
         else:
             conn.execute(
                 "UPDATE entries SET conflict_with=? WHERE id=?",
@@ -329,21 +358,30 @@ def _superseded_identity(conn, us, uid, d, t, now):
     return _next_variant_seq(conn, us, uid, d, t, VARIANT_TRACE)
 
 
-def archive_as_trace(conn, row, now, *, degraded_reason=None):
+def archive_as_trace(conn, row, now):
     """整行原地转 trace 归档：让出 normal 唯一槽位，id/sources/引用一律保持不变。
 
     与 _update 的“复制到新 trace 行”不同：这里原行不再承载规范值，所以直接改
     variant 即可——同键后续 ADD 能重新占用 normal，证据链与 conflict_with 引用
-    也不会悬空。degraded_reason 传 None 保留原衰减原因（如 stale）。
+    也不会悬空。轨迹行只表达“被替代”，归档前的降级原因另记 review_history。
     """
     _check_transition(row["status"], "archived")
+    if row["degraded_reason"] and row["degraded_reason"] != "superseded":
+        conn.execute(
+            "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,"
+            "ts,note,entry_version) VALUES (?,?,?,'archived','audit',?,?,?)",
+            (row["id"], row["user_source"], row["user_id"], now,
+             f"reason={row['degraded_reason']}", row["updated_at"]))
     d, t = row["dimension"], row["topic"]
     seq = _next_variant_seq(conn, row["user_source"], row["user_id"], d, t, VARIANT_TRACE)
     conn.execute(
         "UPDATE entries SET variant=?, variant_seq=?, status='archived', archived_at=?,"
-        " degraded_reason=COALESCE(?, degraded_reason), superseded_by=NULL"
-        " WHERE id=?",
-        (VARIANT_TRACE, seq, now, degraded_reason, row["id"]))
+        " degraded_reason='superseded', superseded_by=NULL WHERE id=?",
+        (VARIANT_TRACE, seq, now, row["id"]))
+    # 清掉其他行对本行的 conflict_with 引用：否则标记悬空，settled 召回永远不命中，
+    # normal 对手行又不在复核队列，用户完全看不到。与 purge 的清理口径一致。
+    resolve_conflicts(conn, row["user_source"], row["user_id"], row["id"], now,
+                      revive=False, clear_pending=True, archive_orphans=True)
 
 
 def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -> bool:
@@ -399,10 +437,13 @@ def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -
 def _noop(conn, us, uid, target, now) -> bool:
     old = _fetch_row(conn, us, uid, target) if target is not None else None
     if old is None:
-        raise IllegalTransition(f"NOOP target not found: {target}")
+        # 目标可能在同批前序操作中消失；跳过而非抛异常，避免整批回滚重放
+        logger.warning("noop skipped: target not found (%s)", target)
+        return False
     if old["status"] not in ("active", "degraded"):
-        # 归档/待复核行不参与强化：静默 +1 是“假成功”（永不装配），按非法迁移丢弃
-        raise IllegalTransition(f"NOOP on {old['status']}: {target}")
+        # 归档/待复核行不参与强化：静默 +1 是“假成功”（永不装配），跳过并留痕
+        logger.warning("noop skipped on %s: %s", old["status"], target)
+        return False
     conn.execute(
         "UPDATE entries SET reinforcements=reinforcements+1, last_reinforced_at=?"
         " WHERE id=?",
@@ -420,21 +461,24 @@ def _orphan(conn, us, uid, c, now, origin_type, origin_ref) -> bool:
     key = ("orphan", topic_new)
     old = _fetch_row(conn, us, uid, key)
     if old is not None:
-        # 同主题 orphan 复现：计数 +1（spec §8.2 启用门槛"复现≥3次/30天"依据）
+        # 同主题 orphan 复现：计数 +1、刷新最近命中（30 天窗口依据）。
+        # 同键 pending_review（复核档）只累加，不改状态；其他状态处保守处理，避免撞唯一键。
         conn.execute(
-            "UPDATE entries SET reinforcements=reinforcements+1, last_reinforced_at=?"
-            " WHERE id=?",
-            (now, old["id"]))
+            "UPDATE entries SET reinforcements=reinforcements+1,"
+            " last_reinforced_at=?, last_seen_at=? WHERE id=?",
+            (now, now, old["id"]))
         return True
     entry_id = _insert_entry(conn, us, uid, {**c, "topic": topic_new, "topic_new": topic_new},
                              status="orphan_topic", now=now,
-                             origin_type=origin_type, origin_ref=origin_ref)
+                             origin_type=origin_type, origin_ref=origin_ref,
+                             last_seen_at=now)
     return bool(entry_id)
 
 
 def _insert_entry(conn, us, uid, c, *, status, now, origin_type, origin_ref,
                   confidence=None, degraded_reason=None, conflict_with=None,
-                  variant=VARIANT_NORMAL, variant_seq=0):
+                  variant=VARIANT_NORMAL, variant_seq=0, archived_at=None,
+                  last_seen_at=None):
     quote = c.get("quote")
     if not quote:
         return None  # 硬约束（spec §5）：无 quote 的条目拒绝入库
@@ -443,11 +487,11 @@ def _insert_entry(conn, us, uid, c, *, status, now, origin_type, origin_ref,
     entry_id = new_id()
     conn.execute(
         f"INSERT INTO entries ({_ENTRY_COLS})"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (us, uid, c["dimension"], c["topic"], entry_id, variant, variant_seq,
          confidence, status, c["body"], c["summary"] or "", now, now, now,
          degraded_reason, None, c.get("topic_new"),
-         conflict_marks.encode(conflict_with), 0, None))
+         conflict_marks.encode(conflict_with), 0, archived_at, last_seen_at))
     conn.execute(
         "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
         " VALUES (?,?,?,?,?,?,?)",
@@ -511,19 +555,48 @@ def sync_entry_vector(conn, *, user_source: str, user_id: str, entry_id: str,
     return "replaced"
 
 
+def _move_pending_clarifications(conn, us, uid, src_id, dst_id):
+    """合并时把澄清对里的 src 换成 dst；只剩一个 id 的对已无询问意义，整条删除。"""
+    src, dst = str(src_id), str(dst_id)
+    rows = conn.execute(
+        "SELECT conflicting_ids, question, issued_at, ttl_days FROM pending_clarifications"
+        " WHERE user_source=? AND user_id=?",
+        (us, uid)).fetchall()
+    for r in rows:
+        ids = conflict_marks.decode(r["conflicting_ids"])
+        if ids is None:  # 坏 JSON 无法安全改写，保留原样，交给审计处理
+            continue
+        if src not in ids:
+            continue
+        new_ids = list(dict.fromkeys(dst if i == src else i for i in ids))
+        conn.execute(
+            "DELETE FROM pending_clarifications"
+            " WHERE user_source=? AND user_id=? AND conflicting_ids=?",
+            (us, uid, r["conflicting_ids"]))
+        if len(new_ids) > 1:
+            conn.execute(
+                "INSERT INTO pending_clarifications"
+                " (user_source,user_id,conflicting_ids,question,issued_at,ttl_days)"
+                " VALUES (?,?,?,?,?,?)",
+                (us, uid, conflict_marks.encode(new_ids), r["question"], r["issued_at"],
+                 r["ttl_days"]))
+
+
 def merge_entries(conn, us, uid, *, src_id, dst_id, now) -> dict:
     """把 src 行并入 dst 行（人工确认的 topic 归一/去重）。
 
     正文与摘要保留 dst（规范条目优先），置信取二者最大、强化次数累加；
     src 的证据链（sources）迁移到 dst，conflict_with 中的 src 标记重定向，
-    最后删除 src 行与其向量。调用方负责事务；返回 {"merged": bool}。
+    pending 澄清对里的 src 引用改指 dst（只剩单元素则整条删除），
+    最后删除 src 行与其向量。dst 若在待复核队列，合并即视为人工确认并置 active。
+    调用方负责事务；返回 {"merged": bool}。
     """
     src = conn.execute(
         "SELECT dimension, topic, confidence, reinforcements FROM entries"
         " WHERE user_source=? AND user_id=? AND id=?",
         (us, uid, src_id)).fetchone()
     dst = conn.execute(
-        "SELECT dimension, topic FROM entries"
+        "SELECT dimension, topic, status, variant, updated_at FROM entries"
         " WHERE user_source=? AND user_id=? AND id=?",
         (us, uid, dst_id)).fetchone()
     if src is None or dst is None:
@@ -534,11 +607,25 @@ def merge_entries(conn, us, uid, *, src_id, dst_id, now) -> dict:
     _rekey_conflict_marks(conn, us, uid, src_id, dst_id)
     conn.execute("UPDATE entries SET superseded_by=? WHERE superseded_by=?",
                  (dst_id, src_id))
-    conn.execute(
-        "UPDATE entries SET confidence=MAX(confidence, ?),"
-        " reinforcements=reinforcements+?, updated_at=?"
-        " WHERE user_source=? AND user_id=? AND id=?",
-        (src["confidence"], src["reinforcements"], now, us, uid, dst_id))
+    _move_pending_clarifications(conn, us, uid, src_id, dst_id)
+    activate = dst["status"] == "pending_review" and dst["variant"] == VARIANT_NORMAL
+    if activate:
+        conn.execute(
+            "UPDATE entries SET confidence=MAX(confidence, ?),"
+            " reinforcements=reinforcements+?, status='active',"
+            " degraded_reason=NULL, conflict_with=NULL, updated_at=?"
+            " WHERE user_source=? AND user_id=? AND id=?",
+            (src["confidence"], src["reinforcements"], now, us, uid, dst_id))
+        conn.execute(
+            "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,"
+            " ts,note,entry_version) VALUES (?,?,?,'merge','review',?,'dst_activated',?)",
+            (dst_id, us, uid, now, dst["updated_at"]))
+    else:
+        conn.execute(
+            "UPDATE entries SET confidence=MAX(confidence, ?),"
+            " reinforcements=reinforcements+?, updated_at=?"
+            " WHERE user_source=? AND user_id=? AND id=?",
+            (src["confidence"], src["reinforcements"], now, us, uid, dst_id))
     # src 主题的轨迹/冲突/快照跟随规范行并入 dst 主题，避免变体孤儿
     _move_topic_variants(conn, us, uid, src["dimension"], src["topic"],
                          dst["dimension"], dst["topic"], now)
@@ -560,6 +647,31 @@ def _move_topic_variants(conn, us, uid, src_dim, src_topic, dst_dim, dst_topic, 
         (us, uid, src_dim, src_topic, VARIANT_NORMAL)).fetchall()
     for row in rows:
         seq = _next_variant_seq(conn, us, uid, dst_dim, dst_topic, row["variant"])
+        conn.execute(
+            "UPDATE entries SET dimension=?, topic=?, variant_seq=?, updated_at=?"
+            " WHERE id=?",
+            (dst_dim, dst_topic, seq, now, row["id"]))
+
+
+def rekey_topic(conn, us, uid, src_dim, src_topic, dst_dim, dst_topic, now,
+                *, exclude_id: str | None = None) -> None:
+    """把 src 键下其余行整体迁到 dst 键，seq 按目标 MAX+1 重排。
+
+    与 _move_topic_variants（merge 用，只迁非 normal）不同，这里包含 normal：
+    管理端编辑与复核归一都是整键搬迁。``exclude_id`` 是已被调用方单独改键的主行。
+    """
+    if (src_dim, src_topic) == (dst_dim, dst_topic):
+        return
+    rows = conn.execute(
+        "SELECT id, variant FROM entries WHERE user_source=? AND user_id=?"
+        " AND dimension=? AND topic=? AND id<>?",
+        (us, uid, src_dim, src_topic, exclude_id or "")).fetchall()
+    for row in rows:
+        if row["variant"] == VARIANT_NORMAL:
+            # normal 的唯一槽位序号恒为 0；目标键已有 normal 时由上层预检拦下
+            seq = 0
+        else:
+            seq = _next_variant_seq(conn, us, uid, dst_dim, dst_topic, row["variant"])
         conn.execute(
             "UPDATE entries SET dimension=?, topic=?, variant_seq=?, updated_at=?"
             " WHERE id=?",

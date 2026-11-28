@@ -140,7 +140,8 @@ def test_orphan_passthrough_without_llm(conn, fake_llm_add):
 
 def test_archived_taboo_does_not_force_conflict(conn, seeded_taboo_and_pref):
     # 审查 #2：已归档 taboo 不再构成互斥（与 writer._find_taboo 的存活口径一致）
-    conn.execute("UPDATE entries SET status='archived', archived_at='2026-11-01T00:00:00+08:00'"
+    conn.execute("UPDATE entries SET variant='trace', variant_seq=1, status='archived',"
+                 " degraded_reason='superseded', archived_at='2026-11-01T00:00:00+08:00'"
                  " WHERE dimension='taboo'")
     conn.commit()
     llm = ScriptedLLM({"decision": "UPDATE", "target": [], "reason": "演进"})
@@ -189,7 +190,8 @@ def test_neighbor_candidates_queries_peer_dim(conn, taxonomy, seeded):
            degraded_reason="superseded", archived_at="2026-11-01T00:00:00+08:00")
     seeded("taboo", "plus_deform", variant="conflict")
     seeded("taboo", "bang_deform", variant="snapshot", status="pending_review")
-    conn.execute("UPDATE entries SET status='archived',"
+    conn.execute("UPDATE entries SET variant='trace', variant_seq=1, status='archived',"
+                 " degraded_reason='superseded',"
                  " archived_at='2026-11-01T00:00:00+08:00' WHERE topic='gone'")
     conn.commit()
     rows = neighbor_candidates(conn, "w", "u", "preference")

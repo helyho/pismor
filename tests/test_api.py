@@ -111,12 +111,17 @@ def wait_for_pipeline():
 def _seed_entry(conn, dim, topic, status, body, summary, conf,
                 now=NOW, conflict_with=None, degraded_reason=None):
     entry_id = f"{dim}_{topic}"
+    archived = status == "archived"
+    variant = "trace" if archived else "normal"
     conn.execute(
-        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
-        " body,summary,created_at,updated_at,last_reinforced_at,degraded_reason,conflict_with)"
-        " VALUES ('webchat','u1',?,?,?,?,?,?,?,?,?,?,?,?)",
-        (dim, topic, entry_id, conf, status, body, summary, now, now, now,
-         degraded_reason, conflict_with))
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,variant_seq,"
+        " confidence,status,body,summary,created_at,updated_at,last_reinforced_at,"
+        " degraded_reason,conflict_with,archived_at)"
+        " VALUES ('webchat','u1',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (dim, topic, entry_id, variant, 1 if archived else 0, conf, status,
+         body, summary, now, now, now,
+         "superseded" if archived else degraded_reason, conflict_with,
+         now if archived else None))
     conn.execute(
         "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
         " VALUES (?,?,?,?,?,?,?)",

@@ -22,13 +22,15 @@ STATUSES = (
 )
 
 # 管线自动写入（spec §6 状态机图）；含 deleted 终态。
-# active -> pending_review 是审计标记把存量条目打回复核（spec §6 `[*] --> pending_review`）。
 AUTO_EDGES = frozenset({
-    ("active", "degraded"), ("active", "archived"), ("active", "pending_review"),
+    ("active", "degraded"), ("active", "archived"),
     ("degraded", "active"), ("degraded", "archived"),
     ("pending_review", "active"), ("pending_review", "deleted"),
     ("orphan_topic", "active"), ("orphan_topic", "deleted"),
 })
+
+# 审计可把存量条目打回复核（spec §6 `[*] --> pending_review`）；writer 不写这条边。
+AUDIT_EDGES = AUTO_EDGES | {("active", "pending_review")}
 
 # 人工裁决：显式声明为当前允许的全集。
 MANUAL_EDGES = AUTO_EDGES | frozenset(
@@ -41,9 +43,11 @@ class IllegalTransition(Exception):
 
 
 def check_transition(path: str, frm: str, to: str) -> None:
-    """校验一次状态迁移。``path`` 取 ``"auto"`` 或 ``"manual"``。"""
+    """校验一次状态迁移。``path`` 取 ``"auto"``、``"audit"`` 或 ``"manual"``。"""
     if path == "auto":
         edges = AUTO_EDGES
+    elif path == "audit":
+        edges = AUDIT_EDGES
     elif path == "manual":
         edges = MANUAL_EDGES
     else:

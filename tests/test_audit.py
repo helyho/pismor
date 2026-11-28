@@ -1,7 +1,7 @@
 """Task 11 一致性审计测试：brief 四例 + 规则分支钉死（近似主题/非法组合/轨迹行豁免）。"""
 import pytest
 
-from pismor.serving.audit import run_audit
+from pismor.serving.audit import flag_violations, run_audit
 
 NOW = "2026-11-24T00:00:00+08:00"
 
@@ -120,7 +120,8 @@ def test_archived_side_not_flagged(conn, taxonomy):
     # 恒胜只约束存活行（active/degraded）；一方 archived 不构成并存
     seed_entry(conn, dimension="taboo", topic="tool")
     seed_entry(conn, dimension="preference", topic="tool", status="archived",
-               archived_at=NOW, degraded_reason="stale")
+               variant="trace", variant_seq=1,
+               archived_at=NOW, degraded_reason="superseded")
     assert "taboo_no_overlap" not in rules(run_audit(conn, taxonomy))
 
 
@@ -172,7 +173,7 @@ def test_missing_quote_flagged(conn, taxonomy):
 def test_status_consistency_illegal_combos(conn, taxonomy):
     # 非法组合全列：每行恰好触发一条 status_consistency（字段补全避免跨规则噪声）
     seed_entry(conn, uid="r1", status="degraded")  # degraded 缺 degraded_reason
-    seed_entry(conn, uid="r2", status="archived")  # archived 缺 archived_at
+    seed_entry(conn, uid="r2", variant="conflict", status="archived")  # archived 缺 archived_at
     seed_entry(conn, uid="r3", dimension="orphan", topic="多肉",
                status="orphan_topic", kind="inferred")  # orphan 缺 topic_new
     seed_entry(conn, uid="r4", degraded_reason="stale")  # active 残留 degraded_reason
@@ -188,6 +189,28 @@ def test_status_consistency_illegal_combos(conn, taxonomy):
     sc = [v for v in out if v["rule"] == "status_consistency"]
     assert {v["detail"].split(" ")[0] for v in sc} == {f"w/r{i}" for i in range(1, 9)}
     assert len(sc) == 8  # 每行恰好一条：字段互斥规则互不重叠
+
+
+def test_status_consistency_normal_archived_flagged(conn, taxonomy):
+    """normal 行不得以 archived 形态存在：归档必须转 trace，否则永久占用 normal 唯一槽位。"""
+    seed_entry(conn, uid="r9", status="archived", archived_at=NOW, force=True)
+
+    out = run_audit(conn, taxonomy)
+
+    details = [v["detail"] for v in out if v["rule"] == "status_consistency"]
+    assert any("normal" in d and "archived" in d for d in details)
+
+
+def test_flag_violations_skips_conflict_rows(conn, taxonomy):
+    """审计标记只处置 normal 行：conflict 副本转 pending_review 会违反状态约束，并被 14 天清理。"""
+    entry_id = seed_entry(conn, variant="conflict", status="active")
+    entry = {"id": entry_id, "user_source": "w", "user_id": "u",
+             "dimension": "preference", "topic": "lang"}
+
+    assert flag_violations(conn, [{"rule": "taboo_no_overlap", "entry": entry}], NOW) == 0
+
+    row = conn.execute("SELECT status FROM entries WHERE id=?", (entry_id,)).fetchone()
+    assert row["status"] == "active"
 
 
 def test_pending_orphan_with_topic_new_not_flagged(conn, taxonomy):

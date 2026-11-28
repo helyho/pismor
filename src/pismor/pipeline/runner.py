@@ -214,6 +214,7 @@ def _apply_clarification(conn, us, uid, hit, taxonomy, llm, embedder,
 
 def _settle_pair(conn, us, uid, pair_rows, applied_keys, now) -> None:
     """矛盾对收敛：败方归档（保留指针）；胜出方清标记保持 active；未覆盖规范行单侧降级。"""
+    pair_ids = {old["id"] for old in pair_rows}
     with conn:
         for old in pair_rows:
             row = conn.execute(
@@ -254,7 +255,8 @@ def _settle_pair(conn, us, uid, pair_rows, applied_keys, now) -> None:
                     "UPDATE entries SET conflict_with=NULL, updated_at=?"
                     " WHERE id=? AND conflict_with IS NOT NULL", (now, row["id"]))
             writer.resolve_conflicts(conn, us, uid, row["id"], now,
-                                     revive=True, clear_pending=False)
+                                     revive=True, clear_pending=False,
+                                     only_ids=pair_ids, archive_orphans=True)
 
 
 def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now) -> int:
@@ -319,11 +321,13 @@ def _apply(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
 
 def _record_apply_failure(conn, us, uid, action, exc, now) -> None:
     c = action.get("candidate") or {}
+    # entries.id 未知（ADD 未落库）：display_key 只进 note，不能写进引用字段
+    display = f"{c.get('dimension')}_{c.get('topic')}"
     try:
         with conn:
             conn.execute(
                 "INSERT INTO review_history (entry_id, user_source, user_id, decision, actor,"
                 " ts, note, entry_version) VALUES (?, ?, ?, 'apply_failed', 'pipeline', ?, ?, ?)",
-                (f"{c.get('dimension')}_{c.get('topic')}", us, uid, now, str(exc), ""))
+                (None, us, uid, now, f"{display}: {exc}"[:500], ""))
     except sqlite3.Error:  # 留痕失败不得再冒泡
         logger.exception("failed to record apply failure")

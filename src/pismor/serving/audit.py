@@ -98,12 +98,17 @@ def _taboo_no_overlap(conn):
 def _adjudicated(tb, pf):
     """已裁决：preference 恒胜落败（conflict_lost）或双方互标 conflict_with。
 
-    坏 JSON 不得中断审计（I-12）：解析失败按"未裁决"处理，另有 conflict_with_json 规则报出。
+    坏 JSON 不得中断审计（I-12）：任一标记损坏都按"未裁决"处理，另有
+    conflict_with_json 规则把它单独报出；不能因一侧可解析就当作已裁决。
     """
     if pf["degraded_reason"] == "conflict_lost":
         return True
-    return (conflict_marks.contains(pf["conflict_with"], tb["id"])
-            or conflict_marks.contains(tb["conflict_with"], pf["id"]))
+    tb_raw, pf_raw = tb["conflict_with"], pf["conflict_with"]
+    if ((tb_raw and conflict_marks.decode(tb_raw) is None)
+            or (pf_raw and conflict_marks.decode(pf_raw) is None)):
+        return False
+    return (conflict_marks.contains(pf_raw, tb["id"])
+            or conflict_marks.contains(tb_raw, pf["id"]))
 
 
 def _conflict_json(conn):
@@ -181,6 +186,8 @@ def _status_consistency(conn):
          "conflict 行非法状态"),
         ("variant='snapshot' AND status!='pending_review'", "快照行必 pending_review"),
         ("variant='normal' AND variant_seq<>0", "normal 行 seq 必为 0"),
+        ("variant='normal' AND status='archived'",
+         "normal 行不得 archived（归档必转 trace，否则占用 normal 唯一槽位）"),
     ]
     out = []
     for cond, problem in checks:
@@ -216,13 +223,15 @@ def flag_violations(conn, violations: list[dict], now: str) -> int:
             if is_tombstoned(conn, e["user_source"], e["user_id"]):
                 continue
             row = conn.execute(
-                "SELECT status, updated_at FROM entries WHERE user_source=? AND user_id=?"
+                "SELECT status, variant, updated_at FROM entries WHERE user_source=? AND user_id=?"
                 " AND id=?", (e["user_source"], e["user_id"], e["id"])
             ).fetchone()
-            if row is None or row["status"] != "active":
+            # 只有 normal 行能进复核队列：conflict 副本转 pending_review 会撞状态约束，
+            # 且 14 天后会被当过期复核物理删除。
+            if row is None or row["status"] != "active" or row["variant"] != "normal":
                 continue
             try:
-                check_transition("auto", row["status"], "pending_review")
+                check_transition("audit", row["status"], "pending_review")
             except IllegalTransition:
                 continue
             cur = conn.execute(

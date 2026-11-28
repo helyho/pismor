@@ -128,3 +128,42 @@ def test_noop_on_version_mismatch(conn, taxonomy):
         conn, _request(eid, entry_version="2026-01-02T00:00:00+00:00"),
         _runtime(taxonomy))
     assert result["noop"] is True
+
+
+def test_confirm_rejects_when_partner_is_taboo(conn, taxonomy):
+    """taboo 恒胜：与存活 taboo 互标的普通行不能 confirm 成 active。"""
+    conn.execute(
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
+        "body,summary,created_at,updated_at,last_reinforced_at,reinforcements)"
+        " VALUES ('webchat','u1','taboo','lang','taboo_lang',0.9,'active','t','t',?,?,?,0)",
+        (VERSION, VERSION, VERSION))
+    eid = _seed(conn, topic="lang2")
+    conn.execute("UPDATE entries SET conflict_with=? WHERE id=?", ('["taboo_lang"]', eid))
+    conn.commit()
+
+    result = execute_decision(conn, _request(eid), _runtime(taxonomy))
+
+    assert result.get("invalid") == "taboo_conflict"
+    row = conn.execute("SELECT status FROM entries WHERE id=?", (eid,)).fetchone()
+    assert row["status"] == "pending_review"
+
+
+def test_snapshot_confirm_links_superseded_by(conn, taxonomy):
+    """快照因新演进被归档时，superseded_by 指向占用 normal 槽位的新行。"""
+    eid = _seed(conn, topic="lang3")
+    conn.execute("UPDATE entries SET variant='snapshot', variant_seq=1 WHERE id=?", (eid,))
+    conn.execute(
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
+        "body,summary,created_at,updated_at,last_reinforced_at,reinforcements)"
+        " VALUES ('webchat','u1','preference','lang3','preference_lang3_new',0.9,'active',"
+        "'new','n',?,?,?,0)",
+        (VERSION, VERSION, VERSION))
+    conn.commit()
+
+    result = execute_decision(conn, _request(eid), _runtime(taxonomy))
+
+    assert result["noop"] is False
+    trace = conn.execute(
+        "SELECT variant, status, superseded_by FROM entries WHERE id=?", (eid,)).fetchone()
+    assert trace["variant"] == "trace" and trace["status"] == "archived"
+    assert trace["superseded_by"] == "preference_lang3_new"

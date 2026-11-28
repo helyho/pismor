@@ -5,15 +5,27 @@ from pismor.core import lifecycle as lc
 
 
 EXPECTED_AUTO = {
-    ("active", "degraded"), ("active", "archived"), ("active", "pending_review"),
+    ("active", "degraded"), ("active", "archived"),
     ("degraded", "active"), ("degraded", "archived"),
     ("pending_review", "active"), ("pending_review", "deleted"),
     ("orphan_topic", "active"), ("orphan_topic", "deleted"),
 }
 
+# 审计可把存量条目打回复核（spec §6 `[*] --> pending_review`）；管线不写这条边。
+EXPECTED_AUDIT = EXPECTED_AUTO | {("active", "pending_review")}
+
 
 def test_auto_edges_match_spec_section_6():
     assert lc.AUTO_EDGES == frozenset(EXPECTED_AUTO)
+
+
+def test_audit_edges_are_auto_plus_review_reopen():
+    assert lc.AUDIT_EDGES == frozenset(EXPECTED_AUDIT)
+
+
+def test_auto_rejects_review_reopen():
+    with pytest.raises(lc.IllegalTransition):
+        lc.check_transition("auto", "active", "pending_review")
 
 
 def test_manual_edges_cover_every_status_pair():

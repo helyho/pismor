@@ -1,6 +1,7 @@
 import json
 import struct
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -57,16 +58,25 @@ def _insert_entry(
     body="body",
     conflict_with=None,
     updated_at=VERSION,
+    variant="normal",
 ):
-    entry_id = f"{dimension}_{topic}"
+    variant_seq = 0
+    degraded_reason = None
+    archived_at = None
+    if status == "archived":
+        variant, variant_seq = "trace", 1
+        degraded_reason, archived_at = "superseded", updated_at
+    entry_id = (f"{dimension}_{topic}" if variant == "normal"
+                else f"{dimension}_{topic}_{variant}")
     conn.execute(
         "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
         "status,body,summary,created_at,updated_at,last_reinforced_at,degraded_reason,"
-        "superseded_by,topic_new,conflict_with,reinforcements,archived_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "superseded_by,topic_new,conflict_with,reinforcements,archived_at,"
+        "variant,variant_seq)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (user_source, user_id, dimension, topic, entry_id, 0.9, status,
-         body, summary, updated_at, updated_at, updated_at, None, None, None,
-         conflict_with, 0, None),
+         body, summary, updated_at, updated_at, updated_at, degraded_reason, None, None,
+         conflict_with, 0, archived_at, variant, variant_seq),
     )
     conn.commit()
     return entry_id
@@ -263,8 +273,6 @@ def test_restore_archived_trace_to_active(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
         entry_id = _insert_entry(conn, status="archived")
-        conn.execute("UPDATE entries SET variant='trace', variant_seq=1 WHERE id=?",
-                     (entry_id,))
         conn.commit()
     res = client.patch("/admin/api/entries", json=_payload(
         entry_id=entry_id, new_dimension="preference", new_topic="style",
@@ -276,3 +284,159 @@ def test_restore_archived_trace_to_active(tmp_path):
             (entry_id,)).fetchone()
     assert (row["variant"], row["variant_seq"], row["status"]) == ("normal", 0, "active")
     assert row["archived_at"] is None
+
+
+def test_archive_normal_switches_to_trace(tmp_path):
+    """归档必转 trace：释放 normal 唯一槽位，且满足 trace 的审计不变量。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        entry_id = _insert_entry(conn, topic="style")
+
+    res = client.patch("/admin/api/entries", json=_payload(
+        entry_id=entry_id, new_dimension="preference", new_topic="style",
+        status="archived"))
+
+    assert res.status_code == 200, res.text
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute(
+            "SELECT variant, variant_seq, status, degraded_reason, archived_at"
+            " FROM entries WHERE id=?", (entry_id,)).fetchone()
+        assert (row["variant"], row["status"]) == ("trace", "archived")
+        assert row["variant_seq"] >= 1
+        assert row["degraded_reason"] == "superseded"
+        assert row["archived_at"] is not None
+        # 槽位已释放：同键 normal 行可以再写入
+        conn.execute(
+            "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+            "status,body,summary,created_at,updated_at,last_reinforced_at)"
+            " VALUES ('webchat','u1','preference','style','preference_style_new',"
+            "0.8,'active','b','s','t','t','t')")
+        conn.commit()
+
+
+def test_snapshot_status_change_normalizes_to_normal(tmp_path):
+    """快照离开 pending_review 时必须先归一回 normal，否则撞 snapshot→pending 的 CHECK。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        entry_id = _insert_entry(conn, topic="style", status="pending_review")
+        conn.execute(
+            "UPDATE entries SET variant='snapshot', variant_seq=1 WHERE id=?",
+            (entry_id,))
+        conn.commit()
+
+    res = client.patch("/admin/api/entries", json=_payload(
+        entry_id=entry_id, new_dimension="preference", new_topic="style",
+        status="active"))
+
+    assert res.status_code == 200, res.text
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute(
+            "SELECT variant, variant_seq, status FROM entries WHERE id=?",
+            (entry_id,)).fetchone()
+        assert (row["variant"], row["variant_seq"], row["status"]) == (
+            "normal", 0, "active")
+
+
+def test_restore_trace_rejects_when_normal_key_taken(tmp_path):
+    """恢复归档行不能抢占已有 normal 行：同键冲突由编辑校验拒绝。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        entry_id = _insert_entry(conn, topic="style", status="archived")
+        conn.execute(
+            "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+            "status,body,summary,created_at,updated_at,last_reinforced_at)"
+            " VALUES ('webchat','u1','preference','style','preference_style_new',"
+            "0.8,'active','b','s','t','t','t')")
+        conn.commit()
+
+    res = client.patch("/admin/api/entries", json=_payload(
+        entry_id=entry_id, new_dimension="preference", new_topic="style",
+        status="active"))
+
+    assert res.status_code == 409
+    assert res.json()["detail"]["conflicts"][0]["id"] == "preference_style_new"
+
+
+def test_archive_snapshot_switches_to_trace(tmp_path):
+    """snapshot 直接归档：离开 pending 前先转 trace，同时满足两条 CHECK。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        entry_id = _insert_entry(conn, topic="style", status="pending_review")
+        conn.execute(
+            "UPDATE entries SET variant='snapshot', variant_seq=1 WHERE id=?",
+            (entry_id,))
+        conn.commit()
+
+    res = client.patch("/admin/api/entries", json=_payload(
+        entry_id=entry_id, new_dimension="preference", new_topic="style",
+        status="archived"))
+
+    assert res.status_code == 200, res.text
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute(
+            "SELECT variant, variant_seq, status, degraded_reason, archived_at"
+            " FROM entries WHERE id=?", (entry_id,)).fetchone()
+        assert (row["variant"], row["status"]) == ("trace", "archived")
+        assert row["variant_seq"] >= 1
+        assert row["degraded_reason"] == "superseded"
+        assert row["archived_at"] is not None
+
+
+def test_rekey_avoids_variant_seq_collisions(tmp_path):
+    """改键搬迁同键兄弟行：目标键已有 conflict#1/trace#1 时续到 #2，不撞唯一约束。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        entry_id = _insert_entry(conn, dimension="preference", topic="style")
+        for dim, topic, tag in (("preference", "style", "src"),
+                                ("fact", "tone", "dst")):
+            conn.execute(
+                "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+                "status,body,summary,created_at,updated_at,last_reinforced_at,"
+                "variant,variant_seq)"
+                " VALUES ('webchat','u1',?,?,?,0.8,'degraded','b','s',?,?,?,"
+                "'conflict',1)", (dim, topic, f"{tag}_c", VERSION, VERSION, VERSION))
+            conn.execute(
+                "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+                "status,body,summary,created_at,updated_at,last_reinforced_at,"
+                "degraded_reason,archived_at,variant,variant_seq)"
+                " VALUES ('webchat','u1',?,?,?,0.8,'archived','b','s',?,?,?,"
+                "'superseded',?,'trace',1)",
+                (dim, topic, f"{tag}_t", VERSION, VERSION, VERSION, VERSION))
+        conn.commit()
+
+    res = client.patch("/admin/api/entries", json=_payload(entry_id=entry_id))
+
+    assert res.status_code == 200, res.text
+    with closing(get_conn(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT variant, variant_seq FROM entries"
+            " WHERE dimension='fact' AND topic='tone'").fetchall()
+    assert sorted((r["variant"], r["variant_seq"]) for r in rows) == [
+        ("conflict", 1), ("conflict", 2), ("normal", 0),
+        ("trace", 1), ("trace", 2)]
+
+
+def test_edit_body_limit_follows_config(tmp_path):
+    """max_body_chars 调大后存量超长正文仍可保存，否则只能改库删行。"""
+    long_body = "b" * 300
+
+    narrow_dir = tmp_path / "narrow"
+    narrow_dir.mkdir()
+    client = TestClient(create_app(_settings(narrow_dir), llm=FakeLLM(), embedder=None))
+    with closing(get_conn(narrow_dir / "admin.db")) as conn:
+        entry_id = _insert_entry(conn, body=long_body)
+    res = client.patch(
+        "/admin/api/entries", json=_payload(entry_id=entry_id, body=long_body))
+    assert res.status_code == 422, res.text
+    assert "200" in json.dumps(res.json(), ensure_ascii=False)
+
+    wide_dir = tmp_path / "wide"
+    wide_dir.mkdir()
+    base = _settings(wide_dir)
+    wide_settings = replace(base, pipeline=replace(base.pipeline, max_body_chars=400))
+    client = TestClient(create_app(wide_settings, llm=FakeLLM(), embedder=None))
+    with closing(get_conn(wide_dir / "admin.db")) as conn:
+        entry_id = _insert_entry(conn, body=long_body)
+    res = client.patch(
+        "/admin/api/entries", json=_payload(entry_id=entry_id, body=long_body))
+    assert res.status_code == 200, res.text

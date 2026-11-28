@@ -52,15 +52,20 @@ def _insert(
     conflict_with=None,
     superseded_by=None,
     updated_at=VERSION,
+    degraded_reason=None,
+    archived_at=None,
 ):
+    if variant == "trace":
+        degraded_reason = degraded_reason or "superseded"
+        archived_at = archived_at or updated_at
     conn.execute(
         "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,variant_seq,"
         "confidence,status,body,summary,created_at,updated_at,last_reinforced_at,"
-        "conflict_with,superseded_by)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "conflict_with,superseded_by,degraded_reason,archived_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (user_source, user_id, dimension, topic, entry_id, variant, variant_seq,
          0.9, status, body, summary, updated_at, updated_at, updated_at,
-         conflict_with, superseded_by),
+         conflict_with, superseded_by, degraded_reason, archived_at),
     )
 
 

@@ -129,9 +129,12 @@ def check_taxonomy(
 
 def check_content(
     summary: str, body: str, quote: str | None, confidence: float,
+    *, max_body: int = 200,
 ) -> list[FieldError]:
-    """内容长度与置信度校验：summary 1..20、body 1..200、quote 1..500、confidence 0..1。
+    """内容长度与置信度校验：summary 1..20、body 1..max_body、quote 1..500、confidence 0..1。
 
+    max_body 默认 200（与手工录入的历史口径一致）；pipeline.max_body_chars 调大后
+    由调用方传入 max(200, 配置值)，否则存量超长条目无法再编辑保存。
     quote=None 跳过该字段（编辑路径没有 quote）；错误顺序与编辑路径的
     历史错误顺序一致（置信度→摘要→正文）。
     """
@@ -146,8 +149,8 @@ def check_content(
     body = (body or "").strip()
     if not body:
         errors.append(FieldError("body", "missing", "正文不能为空"))
-    elif len(body) > 200:
-        errors.append(FieldError("body", "too_long", "正文不能超过 200 字"))
+    elif len(body) > max_body:
+        errors.append(FieldError("body", "too_long", f"正文不能超过 {max_body} 字"))
     if quote is not None:
         quote = (quote or "").strip()
         if not quote:
@@ -165,7 +168,8 @@ def check_safety(
 
     topic 须传归一后的 canonical（sensitive_cap 按 topic_overrides 的
     canonical key 查）。指令检测用拼接后的整体文本扫描：\\s* 可跨段吸收
-    \\n，分段传参会漏掉跨边界命中。
+    \\n，分段传参会漏掉跨边界命中。精确细节只在敏感主题（cap 非 None）下
+    拒绝，与 extractor 同口径；quote 是用户原话，非敏感主题不应因措辞被拦。
     """
     errors: list[FieldError] = []
     warnings: list[str] = []
@@ -173,7 +177,8 @@ def check_safety(
     if scan_instruction(f"{body}\n{quote}\n{summary}"):
         errors.append(FieldError(
             "body", "instruction_detected", "内容包含指令注入意图，拒绝保存"))
-    if has_sensitive_detail(body, quote):
+    cap = sensitive_cap(taxonomy, dimension, topic)
+    if cap is not None and has_sensitive_detail(body, quote):
         errors.append(FieldError(
             "body", "sensitive_detail",
             "敏感主题不得包含精确细节（门牌/楼栋/确诊/处方），请改为概括性描述"))
@@ -181,7 +186,7 @@ def check_safety(
         errors.append(FieldError(
             "quote", "quote_not_negated", "禁忌条目的原话必须包含否定词"))
 
-    cap = sensitive_cap(taxonomy, dimension, topic) or 1.0
+    cap = cap or 1.0
     if cap < 1.0 and not any(e.code == "sensitive_detail" for e in errors):
         warnings.append(f"该主题为敏感主题：仅可保存概括性内容，置信度上限 {cap}")
     return errors, warnings, cap
@@ -231,7 +236,7 @@ def find_near_taboo(
 
 def check_entry_create(
     conn, taxonomy, *, user_source, user_id, dimension, topic,
-    summary, body, quote, confidence,
+    summary, body, quote, confidence, max_body_chars: int = 200,
 ) -> CheckResult:
     """创建前校验（纯本地：无 LLM、不查近似 taboo/近邻——那些在 create_entry 做）。
 
@@ -252,7 +257,9 @@ def check_entry_create(
     )
     errors.extend(topic_errors)
     warnings.extend(topic_warnings)
-    errors.extend(check_content(summary, body, quote, confidence))
+    errors.extend(check_content(
+        summary, body, quote, confidence, max_body=max(200, max_body_chars),
+    ))
     safety_errors, safety_warnings, _cap = check_safety(
         taxonomy, dimension, normalized_topic, summary, body, quote,
     )
@@ -285,6 +292,7 @@ def check_entry_edit(
     summary: str,
     body: str,
     degraded_reason: str | None = None,
+    max_body_chars: int = 200,
 ) -> dict:
     errors: list[str] = []
     warnings: list[str] = []
@@ -318,8 +326,10 @@ def check_entry_edit(
         errors.append(f"未知状态: {status}")
     # 组装校验原语；编辑无 quote（None 跳过），词表外/停用仅警告（编辑兼容），
     # FieldError 的 message 即面向用户的既有文案
-    errors.extend(fe.message for fe in check_content(summary, body, None, confidence))
-    _, topic_errors, topic_warnings = check_taxonomy(
+    errors.extend(fe.message for fe in check_content(
+        summary, body, None, confidence, max_body=max(200, max_body_chars),
+    ))
+    new_topic, topic_errors, topic_warnings = check_taxonomy(
         taxonomy, new_dimension, new_topic, allow_foreign=True,
     )
     errors.extend(fe.message for fe in topic_errors)
@@ -343,65 +353,9 @@ def check_entry_edit(
         "errors": errors,
         "warnings": warnings,
         "conflicts": conflicts,
+        # 归一后的 canonical topic：写库必须用它，否则别名主题按原文落盘
+        "topic": new_topic,
     }
-
-
-def _rename_references(
-    conn,
-    *,
-    user_source: str,
-    user_id: str,
-    old_id: str,
-    new_id: str,
-) -> None:
-    conn.execute(
-        "UPDATE sources SET entry_id=? WHERE user_source=? AND user_id=? AND entry_id=?",
-        (new_id, user_source, user_id, old_id),
-    )
-    conn.execute(
-        "UPDATE review_history SET entry_id=? WHERE user_source=? AND user_id=? AND entry_id=?",
-        (new_id, user_source, user_id, old_id),
-    )
-    conn.execute(
-        "UPDATE entries SET superseded_by=? WHERE user_source=? AND user_id=?"
-        " AND superseded_by=?",
-        (new_id, user_source, user_id, old_id),
-    )
-
-    for item in conn.execute(
-        "SELECT id, conflict_with FROM entries"
-        " WHERE user_source=? AND user_id=? AND conflict_with IS NOT NULL",
-        (user_source, user_id),
-    ).fetchall():
-        replaced = conflict_marks.rekey(item["conflict_with"], old_id, new_id)
-        if replaced is not None and replaced != item["conflict_with"]:
-            conn.execute(
-                "UPDATE entries SET conflict_with=? WHERE user_source=? AND user_id=?"
-                " AND id=?",
-                (replaced, user_source, user_id, item["id"]),
-            )
-
-    for item in conn.execute(
-        "SELECT user_source, user_id, conflicting_ids FROM pending_clarifications"
-        " WHERE user_source=? AND user_id=?",
-        (user_source, user_id),
-    ).fetchall():
-        replaced = conflict_marks.rekey(item["conflicting_ids"], old_id, new_id)
-        if replaced is None or replaced == item["conflicting_ids"]:
-            continue
-        try:
-            conn.execute(
-                "UPDATE pending_clarifications SET conflicting_ids=?"
-                " WHERE user_source=? AND user_id=? AND conflicting_ids=?",
-                (replaced, item["user_source"], item["user_id"], item["conflicting_ids"]),
-            )
-        except sqlite3.IntegrityError:
-            # 新标记组合已有待确认问题：旧行已被覆盖，删除重复行即可。
-            conn.execute(
-                "DELETE FROM pending_clarifications"
-                " WHERE user_source=? AND user_id=? AND conflicting_ids=?",
-                (item["user_source"], item["user_id"], item["conflicting_ids"]),
-            )
 
 
 def apply_entry_edit(
@@ -421,13 +375,14 @@ def apply_entry_edit(
     degraded_reason: str | None = None,
     vector: list[float] | None = None,
     vector_requested: bool = False,
+    max_body_chars: int = 200,
 ) -> dict:
     checked = check_entry_edit(
         conn, taxonomy,
         user_source=user_source, user_id=user_id, entry_id=entry_id,
         new_dimension=new_dimension, new_topic=new_topic,
         confidence=confidence, status=status, summary=summary, body=body,
-        degraded_reason=degraded_reason,
+        degraded_reason=degraded_reason, max_body_chars=max_body_chars,
     )
     if not checked["ok"]:
         return {**checked, "stale": False, "id": None, "updated_at": None}
@@ -451,7 +406,7 @@ def apply_entry_edit(
         }
 
     new_dimension = (new_dimension or "").strip()
-    new_topic = (new_topic or "").strip()
+    new_topic = (checked.get("topic") or new_topic or "").strip()
     now = utcnow()
     archived_at = row["archived_at"]
     if status == "archived":
@@ -460,11 +415,29 @@ def apply_entry_edit(
         archived_at = None
     superseded_by = row["superseded_by"] if status == "archived" else None
     variant, variant_seq = row["variant"], row["variant_seq"]
-    if variant == writer.VARIANT_TRACE and status != "archived":
+    reason = (degraded_reason or "").strip() or None
+    key_changed = (new_dimension, new_topic) != (row["dimension"], row["topic"])
+    if status == "archived" and variant in (
+        writer.VARIANT_NORMAL, writer.VARIANT_SNAPSHOT,
+    ):
+        # 归档必为 trace：normal 让出唯一槽位；snapshot 也必须离开 pending 形态，
+        # 否则 CHECK(variant<>'normal' OR status<>'archived') 或 snapshot→pending 违规。
+        variant = writer.VARIANT_TRACE
+        variant_seq = writer._next_variant_seq(
+            conn, user_source, user_id, new_dimension, new_topic, variant)
+        reason = "superseded"
+    elif status != "archived" and variant == writer.VARIANT_TRACE:
         # 归档统一为 trace 形态：编辑恢复时改回规范行，否则违反
         # CHECK(variant='trace' → status='archived')；同键已有 normal 行时
         # check_entry_edit 已用 conflicts 拦下（ok=False），不会撞唯一键。
         variant, variant_seq = writer.VARIANT_NORMAL, 0
+    elif status != "pending_review" and variant == writer.VARIANT_SNAPSHOT:
+        # 快照离开复核队列必须先归一回规范行，否则违反 snapshot→pending 约束。
+        variant, variant_seq = writer.VARIANT_NORMAL, 0
+    if key_changed and variant != writer.VARIANT_NORMAL:
+        # 目标键可能已有同形态同序号：主行先按目标 MAX+1 重排，兄弟行随后跟随
+        variant_seq = writer._next_variant_seq(
+            conn, user_source, user_id, new_dimension, new_topic, variant)
 
     current = conn.execute(
         "UPDATE entries SET dimension=?, topic=?, confidence=?,"
@@ -473,7 +446,7 @@ def apply_entry_edit(
         " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
         (
             new_dimension, new_topic, confidence, status,
-            body.strip(), summary.strip(), (degraded_reason or "").strip() or None,
+            body.strip(), summary.strip(), reason,
             archived_at, superseded_by, variant, variant_seq, now,
             user_source, user_id, entry_id, expected_version,
         ),
@@ -484,12 +457,11 @@ def apply_entry_edit(
             "conflicts": [], "stale": True, "id": None, "updated_at": None,
         }
 
-    # 同主题全部变体跟随改键；id 稳定，sources/conflict_with 无需迁移
-    conn.execute(
-        "UPDATE entries SET dimension=?, topic=?, updated_at=?"
-        " WHERE user_source=? AND user_id=? AND dimension=? AND topic=? AND id<>?",
-        (new_dimension, new_topic, now, user_source, user_id,
-         row["dimension"], row["topic"], entry_id),
+    # 同键全部变体跟随改键，seq 按目标 MAX+1 重排；id 稳定，引用无需迁移
+    writer.rekey_topic(
+        conn, user_source, user_id,
+        row["dimension"], row["topic"], new_dimension, new_topic, now,
+        exclude_id=entry_id,
     )
 
     vector_state = writer.sync_entry_vector(
@@ -558,10 +530,10 @@ class SafetyRejectedError(Exception):
 
 def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
                  summary, body, quote, confidence, origin_ref, embedder, llm,
-                 now) -> dict:
+                 now, max_body_chars: int = 200) -> dict:
     """手工录入创建：校验 → 冲突决策 → 单动作落库 → 回读实际行。
 
-    返回 {ok, id, dimension, topic(实际值，可能带+), status, confidence,
+    返回 {ok, id, dimension, topic(归一后 canonical), status, confidence,
     warnings, conflicts, errors}。ok=False 时 errors 为字段级 FieldError
     （路由 400），条目未写；同键抛 EntryExistsError、墓碑抛 UserDeletedError、
     安全拒绝抛 SafetyRejectedError、近邻检查 LLM 不可用抛 LlmUnavailable，
@@ -573,11 +545,16 @@ def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
     LLM 判互斥 → CONFLICT(对端键)；同 topic taboo 不进 CONFLICT——writer._add
     内部处理（新行 degraded ×0.8、conflict_lost）；否则 ADD。
     """
+    # 键先归一：校验内部会 strip，但查重与落库必须用同一份值，否则
+    # " preference " 能建出第二行并绕过 taboo 恒胜比较。
+    user_source = (user_source or "").strip()
+    user_id = (user_id or "").strip()
+    dimension = (dimension or "").strip()
     checked = check_entry_create(
         conn, taxonomy,
         user_source=user_source, user_id=user_id, dimension=dimension,
         topic=topic, summary=summary, body=body, quote=quote,
-        confidence=confidence,
+        confidence=confidence, max_body_chars=max_body_chars,
     )
     normalized = checked.normalized_topic
 
@@ -595,8 +572,7 @@ def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
 
     existing = find_same_key(conn, user_source, user_id, dimension, normalized)
     if existing is not None:
-        if existing["status"] == "archived":
-            raise EntryExistsError(existing, "相同主题的条目已归档，请走编辑恢复")
+        # 归档行已转 trace，不占 normal 槽位；此处只剩活着的规范行
         raise EntryExistsError(existing)
 
     candidate = {

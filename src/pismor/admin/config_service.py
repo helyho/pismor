@@ -145,7 +145,9 @@ def validate_settings(
             errors.append("pipeline.trigger_explicit_keywords 不能包含空字符串")
 
     old_data = settings_to_data(current)
-    changes = diff_values(old_data, raw)
+    # 未知键已在 warnings 里提示“已忽略”，不应再算进 changes/applied
+    unknown_paths = set(unknown)
+    changes = [c for c in diff_values(old_data, raw) if c["path"] not in unknown_paths]
     for change in changes:
         if change["path"] in READONLY_SETTINGS:
             errors.append(f"{change['path']}: 只读字段，不能在线修改")

@@ -31,7 +31,14 @@ def _insert_entry(
     body="body",
     variant="normal",
     variant_seq=0,
+    degraded_reason=None,
+    archived_at=None,
 ):
+    if status == "archived":
+        variant = "trace" if variant == "normal" else variant
+        variant_seq = variant_seq or 1
+        degraded_reason = degraded_reason or "superseded"
+        archived_at = archived_at or VERSION
     entry_id = new_id()
     conn.execute(
         "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
@@ -40,8 +47,8 @@ def _insert_entry(
         "variant,variant_seq)"
         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (user_source, user_id, dimension, topic, entry_id, 0.9, status,
-         body, summary, VERSION, VERSION, VERSION, None, None, None,
-         None, 0, None, variant, variant_seq),
+         body, summary, VERSION, VERSION, VERSION, degraded_reason, None, None,
+         None, 0, archived_at, variant, variant_seq),
     )
     conn.commit()
     return entry_id
@@ -191,6 +198,18 @@ def test_check_safety_sensitive_detail(taxonomy):
     assert [(e.field, e.code) for e in errors] == [("body", "sensitive_detail")]
 
 
+def test_check_safety_sensitive_detail_only_for_capped_topics(taxonomy):
+    """敏感细节只对 sensitive 主题拦截；普通主题照常保存（与 extractor 同口径）。"""
+    errors, _, cap = check_safety(
+        taxonomy, "preference", "style", "sum", "他家在3号楼502", "quote")
+    assert errors == []
+    assert cap == 1.0
+    errors, _, cap = check_safety(
+        taxonomy, "identity", "region", "sum", "他家在3号楼502", "quote")
+    assert [(e.field, e.code) for e in errors] == [("body", "sensitive_detail")]
+    assert cap == 0.6
+
+
 def test_check_safety_taboo_requires_negation(taxonomy):
     errors, _, _ = check_safety(
         taxonomy, "taboo", "tone", "sum", "body", "别太客套")
@@ -230,12 +249,14 @@ def test_check_tombstone(conn):
 # ---------- find_same_key ----------
 
 
-def test_find_same_key_miss_and_hit(conn):
+def test_find_same_key_ignores_trace_and_hits_normal(conn):
     assert find_same_key(conn, "webchat", "u1", "preference", "style") is None
-    eid = _insert_entry(conn, status="archived")
+    _insert_entry(conn, status="archived")  # 归档必为 trace，不占 normal 键
+    assert find_same_key(conn, "webchat", "u1", "preference", "style") is None
+    eid = _insert_entry(conn, status="active")
     hit = find_same_key(conn, "webchat", "u1", "preference", "style")
     assert hit["id"] == eid
-    assert hit["status"] == "archived"
+    assert hit["status"] == "active"
     for col in ("dimension", "topic", "summary", "confidence", "updated_at"):
         assert col in hit, col
 

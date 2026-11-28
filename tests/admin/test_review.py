@@ -65,6 +65,11 @@ def _insert_entry(
     variant="normal",
     variant_seq=0,
 ):
+    degraded_reason = None
+    archived_at = None
+    if status == "archived" and variant == "normal":
+        variant, variant_seq = "trace", 1
+        degraded_reason, archived_at = "superseded", updated_at
     entry_id = (f"{dimension}_{topic}" if variant == "normal"
                 else f"{dimension}_{topic}_{variant}")
     conn.execute(
@@ -74,8 +79,8 @@ def _insert_entry(
         "variant,variant_seq)"
         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (user_source, user_id, dimension, topic, entry_id, 0.9, status,
-         body, summary, updated_at, updated_at, updated_at, None, None, None,
-         conflict_with, 0, None, variant, variant_seq),
+         body, summary, updated_at, updated_at, updated_at, degraded_reason, None, None,
+         conflict_with, 0, archived_at, variant, variant_seq),
     )
     conn.commit()
     return entry_id
@@ -415,3 +420,39 @@ def test_admin_review_writes_alias(tmp_path):
     assert pref["topic_aliases"]["手工模型"] == canon
     store = client.app.state.taxonomy_store.current()
     assert store.dimensions["preference"].topic_aliases["手工模型"] == canon
+
+
+def test_rekey_avoids_variant_seq_collisions(tmp_path):
+    """复核改键：主行与兄弟行都按目标键 MAX+1 重排，不撞唯一约束。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="style", status="pending_review")
+        for topic, tag in (("style", "src"), ("format", "dst")):
+            conn.execute(
+                "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+                "status,body,summary,created_at,updated_at,last_reinforced_at,"
+                "variant,variant_seq)"
+                " VALUES ('webchat','u1','preference',?,?,0.8,'degraded','b','s',?,?,?,"
+                "'conflict',1)", (topic, f"{tag}_c", VERSION, VERSION, VERSION))
+            conn.execute(
+                "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+                "status,body,summary,created_at,updated_at,last_reinforced_at,"
+                "degraded_reason,archived_at,variant,variant_seq)"
+                " VALUES ('webchat','u1','preference',?,?,0.8,'archived','b','s',?,?,?,"
+                "'superseded',?,'trace',1)",
+                (topic, f"{tag}_t", VERSION, VERSION, VERSION, VERSION))
+        conn.commit()
+
+    res = client.post("/admin/api/review/decision", json={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid,
+        "decision": "confirm", "entry_version": VERSION, "topic": "format"})
+
+    assert res.status_code == 200, res.text
+    assert res.json()["rekeyed_to"] == "format"
+    with closing(get_conn(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT variant, variant_seq FROM entries"
+            " WHERE dimension='preference' AND topic='format'").fetchall()
+    assert sorted((r["variant"], r["variant_seq"]) for r in rows) == [
+        ("conflict", 1), ("conflict", 2), ("normal", 0),
+        ("trace", 1), ("trace", 2)]

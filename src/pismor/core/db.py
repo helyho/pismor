@@ -7,7 +7,7 @@ from pismor.core import fts as _fts
 from pismor.core import tokenizer as _tokenizer
 
 # 2 = variant 重构（id 与 topic 解耦，同主题多形态共存）。不迁移 v1 数据。
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _fts_terms(summary):
@@ -49,11 +49,15 @@ CREATE TABLE IF NOT EXISTS entries (
   last_reinforced_at TEXT NOT NULL,
   degraded_reason TEXT, superseded_by TEXT, topic_new TEXT,
   conflict_with TEXT, reinforcements INTEGER NOT NULL DEFAULT 0, archived_at TEXT,
+  last_seen_at TEXT,
   -- 同一用户/维度/主题下，每种形态任意条数；normal 只能一条（seq 固定 0）
   UNIQUE (user_source, user_id, dimension, topic, variant, variant_seq),
   CHECK (variant <> 'normal' OR variant_seq = 0),
   CHECK (variant <> 'trace' OR status = 'archived'),
-  CHECK (variant <> 'snapshot' OR status = 'pending_review')
+  CHECK (variant <> 'snapshot' OR status = 'pending_review'),
+  CHECK (variant <> 'normal' OR status <> 'archived'),
+  CHECK (variant <> 'conflict' OR status IN ('active','degraded','archived')),
+  CHECK (variant <> 'trace' OR (degraded_reason IS 'superseded' AND archived_at IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS sources (
   seq INTEGER PRIMARY KEY,
@@ -150,17 +154,6 @@ def init_schema(conn: sqlite3.Connection, vec_dimensions: int | None) -> None:
         )
     conn.executescript(SCHEMA)
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    # 旧库自愈：normal 形态的归档行仍占 normal 唯一槽位（同键新记忆写不进来，
-    # 冲突/一致判定会撞非法迁移或被静默丢弃）。原地转 trace，id 与 sources 不动，
-    # 与 aggregator 归档口径一致；执行后该条件不再命中，幂等。
-    conn.execute(
-        "UPDATE entries SET variant='trace',"
-        " variant_seq=(SELECT COALESCE(MAX(e.variant_seq),0)+1 FROM entries e"
-        "  WHERE e.user_source=entries.user_source AND e.user_id=entries.user_id"
-        "    AND e.dimension=entries.dimension AND e.topic=entries.topic"
-        "    AND e.variant='trace'),"
-        " superseded_by=NULL"
-        " WHERE variant='normal' AND status='archived'")
     # 旧库升级：tombstones 增加 purged_at（软删除/彻底删除双态）
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(tombstones)")}
     if "purged_at" not in columns:

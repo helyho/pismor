@@ -5,6 +5,7 @@
 """
 from datetime import datetime, timezone
 
+from pismor.core import conflict_marks
 from pismor.core.lifecycle import IllegalTransition, check_transition
 from pismor.pipeline import writer
 
@@ -99,6 +100,17 @@ def apply_review_decision(
             check_transition("manual", row["status"], new_status)
         except IllegalTransition:
             return {"noop": True}
+        # taboo 恒胜：与存活 taboo 互标的行不能靠 confirm 洗成普通 active
+        taboo_partners = set(conflict_marks.decode_or_empty(row["conflict_with"]))
+        if taboo_partners:
+            placeholders = ",".join("?" * len(taboo_partners))
+            hit = conn.execute(
+                "SELECT 1 FROM entries WHERE user_source=? AND user_id=?"
+                " AND dimension='taboo' AND status IN ('active','degraded')"
+                f" AND id IN ({placeholders}) LIMIT 1",
+                (user_source, user_id, *taboo_partners)).fetchone()
+            if hit is not None:
+                return {"noop": False, "invalid": "taboo_conflict"}
         # 人工归一：把自由 topic 收敛到白名单（taboo 禁止运行期扩充的唯一入口）
         if topic is not None and topic != row["topic"]:
             dim = taxonomy.dimensions.get(row["dimension"]) if taxonomy else None
@@ -127,21 +139,28 @@ def apply_review_decision(
                     result["_pending_alias"] = pending
                 return result
             # 改键：id 稳定，同 topic 的全部 variant 级联到新 topic
+            new_seq = row["variant_seq"]
+            if row["variant"] != writer.VARIANT_NORMAL:
+                # 目标键可能已有同形态同序号：主行按目标 MAX+1 重排
+                new_seq = writer._next_variant_seq(
+                    conn, user_source, user_id, row["dimension"], topic,
+                    row["variant"])
             cur = conn.execute(
-                "UPDATE entries SET status=?, topic=?, degraded_reason=NULL,"
-                " conflict_with=NULL, updated_at=?"
+                "UPDATE entries SET status=?, topic=?, variant_seq=?,"
+                " degraded_reason=NULL, conflict_with=NULL, updated_at=?"
                 " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
-                (new_status, topic, now, user_source, user_id, row["id"],
+                (new_status, topic, new_seq, now, user_source, user_id, row["id"],
                  entry_version))
             if cur.rowcount == 0:
                 return {"noop": True}
-            conn.execute(
-                "UPDATE entries SET topic=?, updated_at=?"
-                " WHERE user_source=? AND user_id=? AND dimension=? AND topic=? AND id<>?",
-                (topic, now, user_source, user_id, row["dimension"],
-                 row["topic"], row["id"]))
+            writer.rekey_topic(
+                conn, user_source, user_id, row["dimension"], row["topic"],
+                row["dimension"], topic, now, exclude_id=row["id"])
+            partners = set(conflict_marks.decode_or_empty(row["conflict_with"]))
             writer.resolve_conflicts(conn, user_source, user_id, entry_id, now,
-                                     revive=True, clear_pending=True)
+                                     revive=True, clear_pending=True,
+                                     only_ids={row["id"], *partners},
+                                     archive_orphans=True)
             conn.execute(
                 "INSERT INTO review_history (entry_id, user_source, user_id, decision,"
                 " actor, ts, note, entry_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -153,12 +172,10 @@ def apply_review_decision(
                 result["_pending_alias"] = pending
             return result
         snapshot = row["variant"] == "snapshot"
-        fix_body = body if decision == "fix" else None
-        fix_summary = summary if decision == "fix" else None
         if snapshot:
             # 待复核快照 confirm：规范槽已被新证据占用 → 快照归档（不复活旧猜测）
             occupied = conn.execute(
-                "SELECT 1 FROM entries WHERE user_source=? AND user_id=?"
+                "SELECT id FROM entries WHERE user_source=? AND user_id=?"
                 " AND dimension=? AND topic=? AND variant='normal' AND id<>?",
                 (user_source, user_id, row["dimension"], row["topic"],
                  row["id"])).fetchone()
@@ -174,10 +191,11 @@ def apply_review_decision(
                     return {"noop": True}
                 cur = conn.execute(
                     "UPDATE entries SET variant='trace', variant_seq=?, status='archived',"
-                    " archived_at=?, conflict_with=NULL, degraded_reason='superseded',"
-                    " updated_at=?"
+                    " archived_at=?, superseded_by=?, conflict_with=NULL,"
+                    " degraded_reason='superseded', updated_at=?"
                     " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
-                    (trace_seq, now, now, user_source, user_id, row["id"], entry_version))
+                    (trace_seq, now, occupied["id"], now, user_source, user_id,
+                     row["id"], entry_version))
                 if cur.rowcount == 0:
                     return {"noop": True}
                 conn.execute(
@@ -187,9 +205,8 @@ def apply_review_decision(
                     (entry_id, user_source, user_id, decision, actor, now,
                      note or "superseded_by_evolution", entry_version))
                 return {"noop": False, "updated": 1}
-        sets = ["status=?", "body=COALESCE(?, body)", "summary=COALESCE(?, summary)",
-                "degraded_reason=NULL", "conflict_with=NULL", "updated_at=?"]
-        args = [new_status, fix_body, fix_summary, now]
+        sets = ["status=?", "degraded_reason=NULL", "conflict_with=NULL", "updated_at=?"]
+        args = [new_status, now]
         if snapshot:
             # 同一条 UPDATE 同时改 variant/seq/status，满足表级 CHECK
             sets += ["variant='normal'", "variant_seq=0"]
@@ -202,12 +219,15 @@ def apply_review_decision(
         writer.sync_entry_vector(
             conn, user_source=user_source, user_id=user_id, entry_id=row["id"],
             old_body=row["body"],
-            new_body=fix_body if fix_body is not None else row["body"],
+            new_body=row["body"],
             vector=vector, vector_requested=vector_requested,
         )
+        partners = set(conflict_marks.decode_or_empty(row["conflict_with"]))
         writer.resolve_conflicts(conn, user_source, user_id,
                                  entry_id, now,
-                                 revive=True, clear_pending=True)
+                                 revive=True, clear_pending=True,
+                                 only_ids={row["id"], *partners},
+                                 archive_orphans=True)
     conn.execute(
         "INSERT INTO review_history (entry_id, user_source, user_id, decision,"
         " actor, ts, note, entry_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

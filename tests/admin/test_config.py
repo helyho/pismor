@@ -97,18 +97,24 @@ def test_taxonomy_validate_ignores_topics_outside_vocabulary(tmp_path):
     client = _app(tmp_path)
     conn = get_conn(tmp_path / "index.db")
     try:
-        conn.executemany(
-            "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
-            "body,summary,created_at,updated_at,last_reinforced_at)"
-            " VALUES ('webchat','u1',?,?,?,0.9,?,'正文','摘要',"
-            "'2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00',"
-            "'2026-01-01T00:00:00+00:00')",
-            [
-                ("orphan", "周末爬山", "orphan_周末爬山", "orphan_topic"),
-                ("preference", "~lang:20260101T000000Z:1", "preference_~lang:20260101T000000Z:1", "archived"),
-                ("taboo", "+tool", "taboo_+tool", "active"),
-            ],
-        )
+        for dim, topic, entry_id, status in [
+            ("orphan", "周末爬山", "orphan_周末爬山", "orphan_topic"),
+            ("preference", "lang:20260101T000000Z:1", "preference_lang:20260101T000000Z:1", "archived"),
+            ("taboo", "tool", "taboo_tool", "active"),
+        ]:
+            archived = status == "archived"
+            conn.execute(
+                "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,variant_seq,"
+                "confidence,status,body,summary,created_at,updated_at,last_reinforced_at,"
+                "degraded_reason,archived_at)"
+                " VALUES ('webchat','u1',?,?,?,?,?,0.9,?,'正文','摘要',"
+                "'2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00',"
+                "'2026-01-01T00:00:00+00:00',?,?)",
+                (dim, topic, entry_id, "trace" if archived else "normal",
+                 1 if archived else 0, status,
+                 "superseded" if archived else None,
+                 "2026-01-01T00:00:00+00:00" if archived else None),
+            )
         conn.commit()
     finally:
         conn.close()

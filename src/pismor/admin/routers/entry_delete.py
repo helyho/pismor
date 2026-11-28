@@ -47,7 +47,8 @@ def delete_entry(
     principal=Depends(require("memory.delete")),
 ):
     settings = get_settings(request)
-    with closing(get_conn(settings.db_path)) as conn:
+    # 预览与执行同一事务：避免两次查询之间级联集合变化（expected_cascaded 再兜底）
+    with closing(get_conn(settings.db_path)) as conn, conn:
         preview = preview_entry_delete(
             conn,
             user_source=user_source,
@@ -63,34 +64,34 @@ def delete_entry(
                 status_code=409,
                 detail={"errors": ["条目已变化，请重新预览"]},
             )
-        with conn:
-            deleted = purge_entry(
-                conn,
-                user_source=user_source,
-                user_id=user_id,
-                entry_id=entry_id,
-                cascade_conflicts=cascade,
-                expected_version=expected_version,
-                taboo_merge_threshold=settings.assembler.taboo_merge_threshold,
+        deleted = purge_entry(
+            conn,
+            user_source=user_source,
+            user_id=user_id,
+            entry_id=entry_id,
+            cascade_conflicts=cascade,
+            expected_version=expected_version,
+            taboo_merge_threshold=settings.assembler.taboo_merge_threshold,
+            expected_cascaded=frozenset(c["id"] for c in preview["cascaded"]),
+        )
+        if not deleted:
+            raise HTTPException(
+                status_code=409,
+                detail={"errors": ["条目已变化，请重新预览"]},
             )
-            if not deleted:
-                raise HTTPException(
-                    status_code=409,
-                    detail={"errors": ["条目已变化，请重新预览"]},
-                )
-            record_admin_audit(
-                conn,
-                principal,
-                "entry.delete",
-                display_key(preview["target"]["dimension"], preview["target"]["topic"]),
-                {
-                    "user_source": user_source,
-                    "user_id": user_id,
-                    "entry_id": entry_id,
-                    "variant": preview["target"]["variant"],
-                    "status": preview["target"]["status"],
-                    "cascade": cascade,
-                    "deleted_ids": deleted,
-                },
-            )
+        record_admin_audit(
+            conn,
+            principal,
+            "entry.delete",
+            display_key(preview["target"]["dimension"], preview["target"]["topic"]),
+            {
+                "user_source": user_source,
+                "user_id": user_id,
+                "entry_id": entry_id,
+                "variant": preview["target"]["variant"],
+                "status": preview["target"]["status"],
+                "cascade": cascade,
+                "deleted_ids": deleted,
+            },
+        )
     return {"deleted": deleted}

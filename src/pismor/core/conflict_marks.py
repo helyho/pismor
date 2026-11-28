@@ -13,7 +13,10 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable
+
+logger = logging.getLogger(__name__)
 
 
 def decode(raw: str | None) -> list[str] | None:
@@ -41,8 +44,10 @@ def encode(ids: Iterable[object] | None) -> str | None:
 
 
 def merge(raw: str | None, mark_id: str) -> str | None:
-    """并入一个标记。坏数据按空集合处理，以新标记为准。"""
-    return encode([*decode_or_empty(raw), mark_id])
+    """并入一个标记；坏 JSON 告警后按新标记重建，避免标记永久失效。"""
+    if raw and decode(raw) is None:
+        logger.warning("conflict_with 无法解析，按新标记重建: %r", raw)
+    return encode([*(decode(raw) or []), mark_id])
 
 
 def remove(raw: str | None, ids: Iterable[object]) -> str | None:

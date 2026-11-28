@@ -9,9 +9,6 @@
 import json
 import uuid
 
-# sqlite-vec 旧版四元组合成键分隔符；variant 重构后 embeddings.entry_id 直接存 entries.id。
-VEC_SEP = "\x1f"
-
 VARIANT_NORMAL = "normal"
 VARIANT_CONFLICT = "conflict"
 VARIANT_TRACE = "trace"
@@ -40,19 +37,6 @@ def display_key(dimension: str, topic: str, variant: str = VARIANT_NORMAL,
         suffix = f":{seq}" if seq > 1 else ""
         return f"{dimension}_!{topic}{suffix}"
     return f"{dimension}_{topic}"
-
-
-def entry_key(dimension: str, topic: str) -> str:
-    """兼容别名：旧调用方理解为“行键”，实际只是 display_key，非唯一。"""
-    return display_key(dimension, topic)
-
-
-def vec_key(user_source: str, user_id: str, dimension: str, topic: str) -> str:
-    """已弃用：embeddings.entry_id 直接存 entries.id。
-
-    保留函数仅供旧测试/迁移参考，新代码不要使用。
-    """
-    return VEC_SEP.join((user_source, user_id, dimension, topic))
 
 
 def canonical_ids(ids) -> str:

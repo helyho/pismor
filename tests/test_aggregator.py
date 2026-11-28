@@ -247,14 +247,14 @@ def test_orphan_old_group_dropped(conn, taxonomy, fake_llm_merge):
     assert conn.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 0
 
 
-def test_orphan_stale_majority_group_kept(conn, taxonomy, fake_llm_merge):
-    # 同一用户 3 行中仅 1 行在窗口内：窗口口径计数 1 < 3 且未归零 → 保留等复现
-    _seed_orphans(conn, n=2, created="2026-10-01T09:00:00+08:00", topic_start=0)
-    _seed_orphans(conn, n=1, topic_start=2)
+def test_orphan_below_hits_with_recent_activity_kept(conn, taxonomy, fake_llm_merge):
+    # 累计命中 1(旧)+1(新)=2 < 3，且最近 30 天有活动 → 保留等复现（不按行数判）
+    _seed_orphans(conn, n=1, created="2026-10-01T09:00:00+08:00", topic_start=0)
+    _seed_orphans(conn, n=1, topic_start=1)
     stats = run_daily(conn, taxonomy, fake_llm_merge, auto_activate=True, now=NOW)
     assert stats["activated"] == 0 and stats["dropped_orphan"] == 0
     c = conn.execute("SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"]
-    assert c == 3
+    assert c == 2
 
 
 def test_cross_user_same_topic_new_does_not_activate(conn, taxonomy, fake_llm_merge):
@@ -359,30 +359,83 @@ def test_taboo_not_decayed_by_time(conn, seeded_stale_taboo, taxonomy):
     assert conn.execute("SELECT status FROM entries").fetchone()["status"] == "active"
 
 
+def test_decay_covers_active_conflict_without_mark(conn, taxonomy):
+    """无待裁决标记的 active conflict 副本同样会陈旧：按 status 衰减，不因 variant 漏网。"""
+    _entry(conn, dim="preference", topic="style", status="active", confidence=0.6,
+           created="2026-12-14T09:00:00+08:00",
+           updated="2026-12-14T09:00:00+08:00",
+           reinforced="2026-09-15T09:00:00+08:00")
+    conn.execute("UPDATE entries SET variant='conflict', variant_seq=1")
+    conn.commit()
+
+    stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
+
+    assert stats["decayed"] == 1
+    row = conn.execute("SELECT status, degraded_reason FROM entries").fetchone()
+    assert row["status"] == "degraded"
+    assert row["degraded_reason"] == "stale"
+
+
+def test_decay_skips_conflict_with_pending_mark(conn, taxonomy):
+    """仍带 conflict_with 的冲突副本等人工裁决，不自动衰减（避免把待裁决行打成陈旧噪声）。"""
+    _entry(conn, dim="preference", topic="style", status="active", confidence=0.6,
+           created="2026-12-14T09:00:00+08:00",
+           updated="2026-12-14T09:00:00+08:00",
+           reinforced="2026-09-15T09:00:00+08:00")
+    conn.execute(
+        "UPDATE entries SET variant='conflict', variant_seq=1, conflict_with='[\"other\"]'")
+    conn.commit()
+
+    stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
+
+    assert stats["decayed"] == 0
+    row = conn.execute("SELECT status, degraded_reason FROM entries").fetchone()
+    assert row["status"] == "active"
+    assert row["degraded_reason"] is None
+
+
 def test_degraded_archived_after_180d(conn, seeded_degraded_old, taxonomy):
     stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
     assert stats["archived"] == 1
-    row = conn.execute("SELECT status, archived_at, variant FROM entries").fetchone()
+    row = conn.execute(
+        "SELECT status, archived_at, variant, degraded_reason FROM entries").fetchone()
     assert row["variant"] == "trace" and row["status"] == "archived"
     assert row["archived_at"] == NOW
+    # 轨迹行的唯一原因口径：被新版本替代，而非当初的 stale
+    assert row["degraded_reason"] == "superseded"
     # 归档让出 normal 唯一槽位（不再以 normal 形态占位）
     assert conn.execute(
         "SELECT COUNT(*) c FROM entries WHERE variant='normal'").fetchone()["c"] == 0
 
 
-def test_degraded_conflict_not_archived(conn, seeded_degraded_old_conflict, taxonomy):
-    """归档只针对 normal：degraded 的 conflict 行保持原形态与状态，也不计入 stats。"""
-    before = conn.execute(
-        "SELECT variant, variant_seq, status, updated_at, archived_at FROM entries"
-    ).fetchone()
+def test_degraded_conflict_archived_when_resolved(conn, seeded_degraded_old_conflict, taxonomy):
+    """无待裁决标记的 conflict 副本也是死行：180 天后归档，让出召回/存储。"""
+    stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
+    assert stats["archived"] == 1
+    row = conn.execute(
+        "SELECT variant, status, archived_at, conflict_with FROM entries").fetchone()
+    assert row["variant"] == "conflict" and row["status"] == "archived"
+    assert row["archived_at"] == NOW
+
+
+def test_degraded_conflict_with_mark_not_archived(conn, seeded_degraded_old_conflict, taxonomy):
+    """仍有 conflict_with 的冲突副本等人工裁决，日批不得替用户拍板。"""
+    conn.execute("UPDATE entries SET conflict_with='[\"other\"]'")
+    conn.commit()
     stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
     assert stats["archived"] == 0
-    after = conn.execute(
-        "SELECT variant, variant_seq, status, updated_at, archived_at FROM entries"
-    ).fetchone()
-    assert dict(after) == dict(before)
-    assert after["variant"] == "conflict" and after["status"] == "degraded"
-    assert after["archived_at"] is None
+    row = conn.execute("SELECT variant, status, archived_at FROM entries").fetchone()
+    assert row["variant"] == "conflict" and row["status"] == "degraded"
+    assert row["archived_at"] is None
+
+
+def test_orphan_single_row_hits_activate(conn, taxonomy, fake_llm_merge):
+    """复现 3 次被合并成同一行（reinforcements=2）也应晋级：门槛看累计命中，不看行数。"""
+    _entry(conn, dim="preference", topic="orphan0", topic_new="回复要简短")
+    conn.execute("UPDATE entries SET reinforcements=2")
+    conn.commit()
+    stats = run_daily(conn, taxonomy, fake_llm_merge, auto_activate=True, now=NOW)
+    assert stats["activated"] == 1
 
 
 def test_archived_entry_releases_slot_for_same_topic(conn, seeded_degraded_old, taxonomy):
@@ -408,6 +461,74 @@ def test_review_expired(conn, seeded_old_pending_review, seeded_fresh_pending_re
     assert n == 1
     assert conn.execute("SELECT COUNT(*) c FROM entries WHERE status='pending_review'"
                         ).fetchone()["c"] == 1
+
+
+def test_orphan_drop_cleans_related_rows(conn, taxonomy):
+    """废弃观察行必须整条清理：证据、历史、待澄清、其他行的互标/后继引用都不能悬空。"""
+    orphan_id = _entry(conn, uid="u1", topic="orphan0", topic_new="回复要简短",
+                       created="2026-10-01T09:00:00+08:00",
+                       updated="2026-10-01T09:00:00+08:00",
+                       reinforced="2026-10-01T09:00:00+08:00")
+    other_id = _entry(conn, uid="u1", topic="lang", status="active",
+                      created="2026-12-20T09:00:00+08:00")
+    conn.execute("UPDATE entries SET conflict_with=? WHERE id=?",
+                 (f'["{orphan_id}"]', other_id))
+    conn.execute("UPDATE entries SET superseded_by=? WHERE id=?", (orphan_id, other_id))
+    conn.execute(
+        "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,ts,entry_version)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (orphan_id, "w", "u1", "flagged", "audit", "2026-10-02T09:00:00+08:00", "t"))
+    conn.execute(
+        "INSERT INTO pending_clarifications (user_source,user_id,conflicting_ids,question,issued_at)"
+        " VALUES ('w','u1',?,?,?)",
+        (f'["{orphan_id}"]', "以哪种为准?", "2026-10-02T09:00:00+08:00"))
+    conn.commit()
+
+    stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
+
+    assert stats["dropped_orphan"] == 1
+    assert conn.execute("SELECT COUNT(*) c FROM entries WHERE id=?",
+                        (orphan_id,)).fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM sources WHERE entry_id=?",
+                        (orphan_id,)).fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM review_history WHERE entry_id=?",
+                        (orphan_id,)).fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM pending_clarifications").fetchone()["c"] == 0
+    row = conn.execute("SELECT conflict_with, superseded_by FROM entries WHERE id=?",
+                       (other_id,)).fetchone()
+    assert row["conflict_with"] is None
+    assert row["superseded_by"] is None
+
+
+def test_review_expired_cleans_related_rows(conn, taxonomy):
+    """过期待复核行被物理删除时，关联证据与互标同样要清；只留一条 expired 审计记录。"""
+    pending_id = _entry(conn, uid="u1", topic="pending0", status="pending_review",
+                        created="2026-12-01T09:00:00+08:00",
+                        updated="2026-12-01T09:00:00+08:00",
+                        reinforced="2026-12-01T09:00:00+08:00")
+    other_id = _entry(conn, uid="u1", topic="lang", status="active",
+                      created="2026-12-20T09:00:00+08:00")
+    conn.execute("UPDATE entries SET conflict_with=? WHERE id=?",
+                 (f'["{pending_id}"]', other_id))
+    conn.execute(
+        "INSERT INTO pending_clarifications (user_source,user_id,conflicting_ids,question,issued_at)"
+        " VALUES ('w','u1',?,?,?)",
+        (f'["{pending_id}"]', "以哪种为准?", "2026-12-02T09:00:00+08:00"))
+    conn.commit()
+
+    stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
+
+    assert stats["dropped_review"] == 1
+    assert conn.execute("SELECT COUNT(*) c FROM entries WHERE id=?",
+                        (pending_id,)).fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM sources WHERE entry_id=?",
+                        (pending_id,)).fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM pending_clarifications").fetchone()["c"] == 0
+    assert conn.execute("SELECT conflict_with FROM entries WHERE id=?",
+                        (other_id,)).fetchone()["conflict_with"] is None
+    rows = conn.execute(
+        "SELECT decision FROM review_history WHERE entry_id=?", (pending_id,)).fetchall()
+    assert [r["decision"] for r in rows] == ["expired"]
 
 
 def test_clarification_expiry_timezone_boundary(conn, taxonomy):

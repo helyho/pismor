@@ -77,7 +77,8 @@ def test_status_writers_import_the_rule():
 # 直接对 entries.conflict_with 做 JSON 解析/序列化的文件白名单：只有值类型自己。
 CONFLICT_MARK_OWNER = "core/conflict_marks.py"
 
-_JSON_ON_CONFLICT = re.compile(r"json\.(?:loads|dumps)\s*\([^\n]*conflict_with", re.I)
+_JSON_ON_CONFLICT = re.compile(
+    r"json\.(?:loads|dumps)\s*\([^\n]*(?:conflict_with|conflicting_ids)", re.I)
 
 # 各模块曾各自复制的标记辅助函数名；回潮即失败。
 _OLD_MARK_HELPERS = re.compile(r"def\s+_(?:load|parse|replace)_marks\s*\(")

@@ -94,6 +94,12 @@ def _insert_entry(
     variant="normal",
     variant_seq=0,
 ):
+    degraded_reason = None
+    archived_at = None
+    if status == "archived" and variant == "normal":
+        variant, variant_seq = "trace", variant_seq or 1
+        degraded_reason = "superseded"
+        archived_at = updated_at
     entry_id = (f"{dimension}_{topic}" if variant == "normal"
                 else f"{dimension}_{topic}_{variant}")
     conn.execute(
@@ -103,8 +109,8 @@ def _insert_entry(
         "variant,variant_seq)"
         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (user_source, user_id, dimension, topic, entry_id, confidence, status,
-         body, summary, updated_at, updated_at, updated_at, None, None, None,
-         conflict_with, 0, None, variant, variant_seq),
+         body, summary, updated_at, updated_at, updated_at, degraded_reason, None, None,
+         conflict_with, 0, archived_at, variant, variant_seq),
     )
     conn.commit()
     return entry_id
@@ -401,15 +407,36 @@ def test_create_409_same_key_active(tmp_path):
     assert detail["existing"]["id"] == "preference_verbosity"
 
 
-def test_create_409_same_key_archived_mentions_edit(tmp_path):
+def test_create_allows_new_after_archived_trace(tmp_path):
+    """归档行必须是 trace，不占 normal 键：同键可新建，历史归档保留。"""
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
         _insert_entry(conn, dimension="preference", topic="verbosity",
                       status="archived")
 
     res = client.post("/admin/api/entries", json=_create_payload())
+    assert res.status_code == 201
+    with closing(get_conn(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT variant,status FROM entries WHERE topic='verbosity'"
+            " ORDER BY variant").fetchall()
+        assert [(r["variant"], r["status"]) for r in rows] == [
+            ("normal", "active"), ("trace", "archived")]
+
+
+def test_create_normalizes_padded_keys(tmp_path):
+    """dimension/user_source 首尾空白必须归一后落库，否则绕过 taboo 精确匹配与 tombstone。"""
+    app, client, db_path = _make_app(tmp_path)
+    res = client.post("/admin/api/entries", json=_create_payload(
+        user_source=" webchat ", user_id=" u1 ", dimension=" preference "))
+    assert res.status_code == 201, res.text
+    with closing(get_conn(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT user_source, user_id, dimension FROM entries").fetchall()
+        assert [tuple(r) for r in rows] == [("webchat", "u1", "preference")]
+    # 同键再建必须 409：归一后的键确实命中唯一约束，不会因空白差异建出第二行
+    res = client.post("/admin/api/entries", json=_create_payload())
     assert res.status_code == 409
-    assert "编辑" in res.json()["detail"]["errors"][0]
 
 
 def test_create_409_user_tombstoned(tmp_path):

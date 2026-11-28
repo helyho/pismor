@@ -109,7 +109,7 @@ class AssemblerSettings:
     # merge_task 时 taboo 预算占比
     taboo_budget_share: float = field(default=0.6, metadata=_rule(lo=0, hi=1))
     # taboo 存活条数超过此值触发归并任务（装配与日批同源）
-    taboo_merge_threshold: int = field(default=40, metadata=_rule(lo=1, integer=True))
+    taboo_merge_threshold: int = field(default=40, metadata=_rule(lo=0, integer=True))
     # BM25 词法索引分词器："jieba" | "bigram"（切换需 rebuild）
     tokenizer: str = field(default="jieba", metadata=_rule(restart=True))
     # 相关集召回条数

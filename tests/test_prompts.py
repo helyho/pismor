@@ -220,7 +220,8 @@ def test_neighbor_ignores_deformed_and_inactive_rows(conn, taxonomy):
                    "body": "轨迹行", "summary": "轨迹", "confidence": 0.9,
                    "kind": "explicit", "quote": "q", "topic_new": None},
                   status="archived", now=NOW, origin_type="conversation",
-                  origin_ref="e0", variant="trace", degraded_reason="superseded")
+                  origin_ref="e0", variant="trace", degraded_reason="superseded",
+                  archived_at=NOW)
     conn.commit()
     llm = CaptureLLM({"conflict": True, "reason": "x"})
     assert resolver._neighbor_conflict(conn, "webchat", "u1", _taboo_candidate(), llm) is None

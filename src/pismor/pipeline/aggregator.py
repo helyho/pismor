@@ -5,9 +5,10 @@
   （orphan_topic/active/degraded/pending_review）都不命中；conflict 行按 status 参与。
 - 时间统一以注入 now 参数与 SQLite julianday 混算：julianday 对带时区后缀（+08:00）与
   纯日期的 ISO 字符串均归一到 UTC，混算安全——tests/test_aggregator.py 边界用例钉死。
-- orphan 聚合（30 天窗口，按用户隔离，修复轮 2）：GROUP BY user_source,user_id,topic_new；
-  窗口内（created_at >= now-30d）行数 >=3 → 归并判定；窗口内零行 → 整组物理删除
-  （taboo 组除外，只进人工队列）；窗口内 1~2 行 → 保留等复现。
+- orphan 聚合（按用户隔离，修复轮 3）：GROUP BY user_source,user_id,topic_new；
+  命中数 = 每行 1 + reinforcements（同键复现会合并成一行，不能按行数算），累计 >=3
+  且最近 30 天有命中 → 归并判定；最近 30 天零命中 → 整组物理删除（taboo 组除外，
+  只进人工队列）；其余保留等复现。
 - 归并判定 LLM 输出 {action: merge_to|new_topic, dimension, topic}；merge_to 直接 re-key 转
   active（dimension/topic 按 LLM 指定、清 topic_new、id 与 sources.entry_id 同步跟随）；
   new_topic 且 auto_activate → 追加 taxonomy.yaml topics + 自动生成回归样例（round-trip
@@ -22,8 +23,9 @@ from pismor.core.taxonomy_edit import (
     plan_topic_alias,
     revert_taxonomy_edits,
 )
-from pismor.core.keys import VARIANT_NORMAL
+from pismor.core.keys import VARIANT_CONFLICT, VARIANT_NORMAL
 from pismor.pipeline.writer import archive_as_trace
+from pismor.serving.purge import purge_entry
 
 from pismor.llm.prompts import ORPHAN_MERGE_SYSTEM, ORPHAN_MERGE_USER
 
@@ -90,15 +92,21 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
 
 
 def _fetch_groups(conn, now):
-    """观察区分组（30 天窗口，按用户隔离）：同一用户窗口内行数>=3 → 启用判定；
-    窗口内零行 → 该用户整组废弃；窗口内 1~2 行 → 保留等复现。"""
+    """观察区分组（按用户隔离）：累计命中 >=3 且最近 30 天有命中 → 启用判定；
+    最近 30 天零命中 → 该用户整组废弃；其余保留等复现。
+
+    命中数按 1 + reinforcements 累计：同主题复现被 _orphan 合并进同一行，行数恒为 1，
+    按行数计永远达不到门槛。
+    """
     rows = conn.execute(
         "SELECT user_source, user_id, topic_new,"
-        " SUM(CASE WHEN julianday(created_at) >= julianday(?) - 30 THEN 1 ELSE 0 END) AS recent"
+        " SUM(1 + reinforcements) AS hits,"
+        " MAX(CASE WHEN julianday(COALESCE(last_seen_at, created_at))"
+        "          >= julianday(?) - 30 THEN 1 ELSE 0 END) AS recent"
         f" FROM entries WHERE {_ALIVE} AND status='orphan_topic' AND topic_new IS NOT NULL"
         " GROUP BY user_source, user_id, topic_new", (now,)).fetchall()
     activate = [(r["user_source"], r["user_id"], r["topic_new"])
-                for r in rows if r["recent"] >= 3]
+                for r in rows if r["hits"] >= 3 and r["recent"] == 1]
     drop = [(r["user_source"], r["user_id"], r["topic_new"])
             for r in rows if r["recent"] == 0]
     return activate, drop
@@ -175,7 +183,7 @@ def _apply_orphan_plans(conn, taxonomy, auto_activate, now, stats, appends,
             _queue_audit(conn, p["rows"], now,
                          note=f"taboo_orphan_expired: {p['topic_new']}")
             continue  # taboo 词表外候选禁自动处置（不废弃、不建桶）
-        _physically_drop(conn, p["rows"])
+        _physically_drop(conn, p["rows"], require_statuses=("orphan_topic",))
         stats["dropped_orphan"] += len(p["rows"])
     for p in plans:
         if p.get("taboo_queue"):
@@ -286,14 +294,22 @@ def _queue_audit(conn, rows, now, note):
             (r["id"], r["user_source"], r["user_id"], now, note, r["updated_at"]))
 
 
-def _physically_drop(conn, rows):
+def _physically_drop(conn, rows, *, require_statuses=None):
+    """整条清理：复用条目删除口径，证据/历史/互标/澄清引用一并清掉。
+
+    require_statuses 防止选中后状态被并发改写：状态不再匹配时 purge_entry 返回空，
+    不误删已转入其他生命周期的行。
+    """
     for r in rows:
-        conn.execute(
-            "DELETE FROM sources WHERE user_source=? AND user_id=? AND entry_id=?",
-            (r["user_source"], r["user_id"], r["id"]))
-        conn.execute(
-            "DELETE FROM entries WHERE user_source=? AND user_id=? AND id=?",
-            (r["user_source"], r["user_id"], r["id"]))
+        purge_entry(
+            conn,
+            user_source=r["user_source"],
+            user_id=r["user_id"],
+            entry_id=r["id"],
+            cascade_conflicts=False,
+            require_statuses=require_statuses,
+            forbid_variants=(),
+        )
 
 
 def _bare_topic(topic_new: str, taxonomy) -> str:
@@ -324,31 +340,44 @@ def _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends):
 
 
 def _decay(conn, now, degrade_days: int = 90, degrade_confidence: float = 0.7):
-    """degrade_days 天无强化且 conf<degrade_confidence 的 active 条目衰减（taboo 恒不时间衰减，spec §11）。"""
+    """degrade_days 天无强化且 conf<degrade_confidence 的 active 条目衰减（taboo 恒不时间衰减，spec §11）。
+
+    conflict 副本没有正常演进路径，必须同样随时间陈旧；但还带 conflict_with 的副本
+    仍在等人工裁决，不自动衰减（否则待裁决行被改写成 stale 噪声）。
+    """
     # 批量迁移：from 由 WHERE status='active' 保证，to 是常量；边表见 core.lifecycle。
     cur = conn.execute(
         "UPDATE entries SET status='degraded', degraded_reason='stale'"
-        " WHERE status='active' AND variant='normal' AND dimension!='taboo' AND confidence<?"
+        " WHERE status='active' AND variant IN (?,?) AND dimension!='taboo' AND confidence<?"
+        "   AND (variant=? OR conflict_with IS NULL)"
         "   AND julianday(last_reinforced_at) < julianday(?) - ?"
         f"   AND {_ALIVE}",
-        (degrade_confidence, now, degrade_days))
+        (VARIANT_NORMAL, VARIANT_CONFLICT, degrade_confidence, VARIANT_NORMAL,
+         now, degrade_days))
     return cur.rowcount
 
 
 def _archive(conn, now):
     """degraded 180 天无任何更新 → 归档（衰减 UPDATE 不刷 updated_at，观察期自 last write 起算）。
 
-    只处理 normal 行：原地转 trace 让出唯一槽位，同键后续 ADD 才能重新占用 normal。
-    非 normal 行（如 conflict）不占槽位，本条规则下保持原形态与状态不变——归档它们
-    换不来任何约束收益，还会让这些行从可召回集合里消失。
+    normal 原地转 trace 让出唯一槽位，同键后续 ADD 才能重新占用 normal；
+    conflict 副本只把 status 改为 archived（变体语义不变），且仅在 conflict_with
+    已清空——仍有待裁决对手的冲突必须等人工，日批不能替用户拍板。
     """
     rows = conn.execute(
-        "SELECT * FROM entries WHERE status='degraded' AND variant=?"
+        "SELECT * FROM entries WHERE status='degraded'"
+        " AND variant IN (?,?)"
         " AND julianday(updated_at) < julianday(?) - 180"
+        " AND (variant=? OR conflict_with IS NULL)"
         f"   AND {_ALIVE}",
-        (VARIANT_NORMAL, now)).fetchall()
+        (VARIANT_NORMAL, VARIANT_CONFLICT, now, VARIANT_NORMAL)).fetchall()
     for row in rows:
-        archive_as_trace(conn, row, now)
+        if row["variant"] == VARIANT_NORMAL:
+            archive_as_trace(conn, row, now)
+        else:
+            conn.execute(
+                "UPDATE entries SET status='archived', archived_at=?, updated_at=?"
+                " WHERE id=?", (now, now, row["id"]))
     return len(rows)
 
 
@@ -357,7 +386,7 @@ def _drop_expired_reviews(conn, now):
     rows = conn.execute(
         f"SELECT * FROM entries WHERE {_ALIVE} AND status='pending_review'"
         "   AND julianday(created_at) < julianday(?) - 14", (now,)).fetchall()
-    _physically_drop(conn, rows)
+    _physically_drop(conn, rows, require_statuses=("pending_review",))
     for r in rows:
         conn.execute(
             "INSERT INTO review_history (entry_id, user_source, user_id, decision, actor,"

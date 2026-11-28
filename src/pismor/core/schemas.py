@@ -5,8 +5,8 @@ from pydantic import BaseModel, Field, field_validator
 import hashlib, json
 import re
 
-# source/user_ref 是五元组主键与 vec_key（\x1f 连接）的成分：控制字符会让不同用户
-# 合成同一个键，检索互相串扰（F5）。入库侧只拦新事件，存量数据不受影响。
+# source/user_ref 是条目主键的成分：控制字符会碰撞不同的键，检索互相串扰（F5）。
+# 入库侧只拦新事件，存量数据不受影响。
 _KEY_UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 

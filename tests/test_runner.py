@@ -65,6 +65,27 @@ def test_success_returns_true_and_keeps_seen_marker(conn, settings, taxonomy, mo
     assert _seen(conn) == 1
 
 
+def test_apply_failure_records_history_without_entry_id(conn, settings, taxonomy, monkeypatch):
+    """逐条重放失败：entries.id 未知，review_history.entry_id 必须为 NULL，
+    display_key 只能落 note（否则引用字段指向不存在的行）。"""
+    from pismor.pipeline import writer
+
+    def boom(*a, **kw):
+        raise writer.IllegalTransition("archived")
+
+    monkeypatch.setattr(writer, "apply_actions", boom)
+    action = {"candidate": {"dimension": "preference", "topic": "style",
+                            "summary": "s", "body": "b", "quote": "q"}}
+    assert runner._apply(conn, "webchat", "u1", [action], None,
+                         "conversation", "e1", NOW) == []
+    row = conn.execute(
+        "SELECT entry_id, decision, actor, note FROM review_history").fetchone()
+    assert row["entry_id"] is None
+    assert row["decision"] == "apply_failed"
+    assert row["actor"] == "pipeline"
+    assert row["note"].startswith("preference_style: ")
+
+
 def test_run_links_revive_threshold_to_auto_min(conn, settings, taxonomy, monkeypatch):
     """复活门槛跟随 gate.auto_min：与显式直通门槛联动，而不是硬编码 0.85。"""
     from dataclasses import replace

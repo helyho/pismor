@@ -128,7 +128,7 @@
 - 四元组唯一；同一主题不允许两条规范行。
 - `id` 与 `sources.entry_id` 必须同步；改键/合并必须迁移证据链。
 - 状态必须属于五态；迁移必须走合法边（见 §5），非法迁移抛 `IllegalTransition`，由写入器逐条隔离。
-- `~` 前缀行必须 `archived`；`+` 前缀行只能 `active/degraded`；`!` 前缀行是 `pending_review` 快照。
+- `normal` 行 `variant_seq=0`；`trace` 行必须 `archived`、`degraded_reason='superseded'` 且 `archived_at` 非空；`snapshot` 行必须 `pending_review`；`conflict` 行只能是 `active/degraded/archived`；`normal` 行不得 `archived`（归档必须先转 `trace`）。
 - `degraded` 必须有 `degraded_reason`；`archived` 必须有 `archived_at`；`orphan_topic` 必须有 `topic_new`。
 - 审计只读，标记动作单独执行；不允许审计顺手改正文。
 
@@ -136,7 +136,7 @@
 
 - 入站以 `(source, event_id)` 幂等；缺 `event_id` 时用规范化内容哈希兜底。
 - 复核使用乐观锁：`id + updated_at == entry_version`，先到者生效，后到返回 `noop`。
-- 审计标记同样用 `updated_at` CAS，且只处理 `active` 行。
+- 审计标记同样用 `updated_at` CAS，且只处理 `variant='normal'` 的 `active` 行（`conflict` 行转 `pending` 会违反变体状态约束）。
 - tombstone 是永久口径：写入管线跳过、装配返回空包、`POST /events` 返回 410；软删除可恢复，硬删除保留 tombstone 并记 `purged_at`。
 
 ---
@@ -242,6 +242,7 @@ POST /events
 |---|---|---|
 | `active` | `degraded` | 冲突落败、日批 stale |
 | `active` | `archived` | 冲突对手被裁决后归档等 |
+| `active` | `pending_review` | 审计发现违规，转人工复核 |
 | `degraded` | `active` | 新证据达到复活门槛、复核 confirm、澄清裁决 |
 | `degraded` | `archived` | 日批 180 天归档 |
 | `pending_review` | `active` | 复核 confirm |
@@ -266,9 +267,9 @@ POST /events
 
 `UPDATE` 命中 `pending_review` 时：
 
-1. 旧行 topic 改为 `!{topic}`（必要时追加序号），仍保持 `pending_review`；
-2. 同步 `id`、`sources.entry_id`、以及其他行 `conflict_with` 中的旧 id；
-3. 规范键插入新 `active` 行。
+1. 旧 normal 行转为 `variant='snapshot'`，`variant_seq` 取同键最大序号 + 1，`updated_at=now`，`status` 仍保持 `pending_review`；
+2. `id`、`topic` 与 `sources.entry_id` 均不变（id 稳定，无需迁移）；
+3. 同键插入新的 `normal/active` 行。
 
 这样复核队列里仍能看到旧候选，但不会阻塞新事实落库。
 
@@ -396,13 +397,13 @@ POST /events
 
 ### 8.2 日批晋级判定
 
-按 `topic_new` 分组，统计最近 30 天内 `created_at` 的条数：
+按 `topic_new` 分组，统计累计命中数（每行 `1 + reinforcements`）与最近 30 天活跃：
 
-| 近期条数 | 处置 |
+| 累计命中 / 近期活跃 | 处置 |
 |---|---|
-| `0` | 整组废弃；若含 taboo 则只留审计记录，不删除 |
-| `1 ~ 2` | 保留观察，等待更多证据 |
-| `>= 3` | 进入晋级流程 |
+| 最近 30 天零命中 | 整组废弃；若含 taboo 则只留审计记录，不删除 |
+| 累计 `1 ~ 2` | 保留观察，等待更多证据 |
+| 累计 `>= 3` 且最近 30 天有命中 | 进入晋级流程 |
 
 ### 8.3 晋级流程
 
@@ -417,7 +418,7 @@ POST /events
    - 目标主题敏感 → 人工队列；
    - `new_topic` 且 dimension 是 taboo → 人工队列（禁止运行期扩充 taboo）；
    - `new_topic` 且 `meta.auto_activate != true` → 人工队列。
-5. `_rekey`：逐行改成目标维度和主题，`status='active'`，清 `topic_new`，`id` 与 `sources.entry_id` 同步；目标键已被占用则整组转人工。
+5. `_rekey`：逐行改成目标维度和主题，`status='active'`，清 `topic_new`；`id` 稳定不变、`sources.entry_id` 无需迁移；目标键已被占用则写审计 `merge_key_conflict` 并保留观察。
 6. 自动新增主题会同时追加一条回归样例（quote 用该组首条正文），提交后写回 YAML 并保留注释；版本冲突重试一次。
 
 > “人工队列”目前是 `review_history(decision='audit_pending', actor='audit')` 审计记录，不会出现在普通复核队列里，需要管理端审计视图处理。
@@ -430,7 +431,7 @@ POST /events
 
 ```
 status = 'pending_review'
-OR (topic LIKE '+%' AND status IN ('active','degraded') AND conflict_with IS NOT NULL)
+OR (variant='conflict' AND status IN ('active','degraded') AND conflict_with IS NOT NULL)
 ```
 
 排除 tombstone 用户。每项返回 `entry_version = updated_at`，供乐观锁使用。
@@ -450,11 +451,12 @@ OR (topic LIKE '+%' AND status IN ('active','degraded') AND conflict_with IS NOT
    - topic 不在词表 → 返回 `invalid_topic`，不改数据；
    - 目标 topic 已有存活行 → `merge_entries` 合并过去，返回 `merged_into`；
    - 目标不存在 → 改键、迁移证据、清冲突标记，返回 `rekeyed_to`。
+- 与存活 taboo 互标的行禁止转正：`conflict_with` 含同用户 `active/degraded` 的 taboo 行时返回 `invalid='taboo_conflict'`，不改数据；
 3. 若当前是 `variant='snapshot'` 快照：
-   - 规范槽已被占用 → 快照转 `variant='trace'` 并归档（`superseded_by_evolution`）；
+   - 规范槽已被占用 → 快照转 `variant='trace'` 并归档（`superseded_by_evolution`，`superseded_by` 指向占用槽的新 normal 行 id）；
    - 否则同一条 UPDATE 改回 `variant='normal'`, `variant_seq=0`。
-4. 最终 CAS 更新状态、正文/摘要（仅在提供时覆盖）、清 `degraded_reason/conflict_with`；
-5. `resolve_conflicts(revive=True, clear_pending=True)` 复活因冲突落败的对方并清待澄清；
+4. 最终 CAS 更新状态、清 `degraded_reason/conflict_with`；正文/摘要只在 `fix` 时覆盖，`confirm` 不改文字；
+5. `resolve_conflicts(revive=True, clear_pending=True, only_ids=本方与对手, archive_orphans=True)` 复活因冲突落败的对手并清待澄清；
 6. 写 `review_history`。
 
 ### 9.3 重要边界
@@ -462,7 +464,7 @@ OR (topic LIKE '+%' AND status IN ('active','degraded') AND conflict_with IS NOT
 - 所有写操作都带 `entry_version` CAS；版本不符返回 `noop`，先到者生效。
 - `fix` 不改变状态、不清冲突、不做快照转换——它只修文字。
 - 超过 14 天的 `pending_review` 会被日批物理删除，并写 `decision='expired'`。
-- `variant='conflict'` 的争议行如果未被确认，会一直留在队列；确认/移除后按上述规则收敛。
+- 带 `conflict_with` 的 `variant='conflict'` 行等人工裁决，不自动衰减/归档；无标记的 `conflict` 行按 status 参与日批衰减与 180 天归档；`_settle_pair` 裁决归档时保持 `variant='conflict'`（与 normal→trace 形态不同，审计允许）。
 
 ---
 
@@ -488,6 +490,8 @@ OR (topic LIKE '+%' AND status IN ('active','degraded') AND conflict_with IS NOT
 ```sql
 status='active'
 AND dimension != 'taboo'
+AND variant IN ('normal','conflict')
+AND (variant='normal' OR conflict_with IS NULL)
 AND confidence < 0.7
 AND julianday(last_reinforced_at) < julianday(now) - 90
 → status='degraded', degraded_reason='stale'
@@ -500,7 +504,10 @@ AND julianday(last_reinforced_at) < julianday(now) - 90
 ### 10.3 归档
 
 ```sql
-status='degraded' AND julianday(updated_at) < julianday(now) - 180
+status='degraded'
+AND variant IN ('normal','conflict')
+AND (variant='normal' OR conflict_with IS NULL)
+AND julianday(updated_at) < julianday(now) - 180
 → status='archived', archived_at=now
 ```
 
@@ -508,7 +515,7 @@ status='degraded' AND julianday(updated_at) < julianday(now) - 180
 
 ### 10.4 复核过期
 
-`pending_review` 从 `created_at` 起算超过 14 天：物理删除条目与证据，逐条写 `review_history(decision='expired', actor='audit')`。
+`pending_review` 从 `created_at` 起算超过 14 天：走 `purge_entry` 物理删除条目，连带 sources、review_history、embeddings、pending_clarifications、其他行 `conflict_with` 与 `superseded_by` 引用；随后写 `review_history(decision='expired', actor='audit')`。
 
 ### 10.5 归并任务
 
@@ -521,11 +528,11 @@ status='degraded' AND julianday(updated_at) < julianday(now) - 180
 
 ### 10.6 审计与标记
 
-日批在聚合后运行 8 条只读审计规则，然后只把 `active` 违规行标记为 `pending_review`：
+日批在聚合后运行 8 条只读审计规则，然后只把 `variant='normal'` 的 `active` 违规行标记为 `pending_review`：
 
 - 规则：`taboo_no_overlap`、`taboo_negation`、`conflict_with_json`、`quote_required`、`inferred_cap`、`unique_key`、`status_consistency`、`instruction_pattern`。
 - 标记使用 `updated_at` CAS；写 `review_history(decision='flagged', note=规则名)`。
-- 归档行、观察区行、已删除用户不在标记范围。
+- 归档行、观察区行、`variant='conflict'` 行、已删除用户不在标记范围（避免冲突变体进复核队列后撞约束并被 14 天清除）。
 
 ### 10.7 备份与运行记录
 
@@ -580,10 +587,10 @@ status='degraded' AND julianday(updated_at) < julianday(now) - 180
 | `taboo_no_overlap` | taboo 与 preference 近似同主题；已裁决（preference `conflict_lost` 或互标）则排除 |
 | `taboo_negation` | taboo 的每条 quote 必须含否定词（不/别/禁/勿/拒绝/无需/避免/没有） |
 | `conflict_with_json` | 标记必须是合法 JSON 数组；坏 JSON 只报违规，不中断审计 |
-| `quote_required` | 非 `~` 行必须至少有一条证据 |
+| `quote_required` | 非归档（trace）行必须至少有一条证据 |
 | `inferred_cap` | inferred 证据的条目置信不得 > 0.8 |
 | `unique_key` | 六元组 (用户, 维度, 主题, variant, variant_seq) 不得重复；normal 每键最多一行 |
-| `status_consistency` | 8 条静态断言（原因、归档时间、topic_new、前缀与状态的对应） |
+| `status_consistency` | variant/status 约束（normal 不得 archived；conflict 仅 active/degraded/archived；trace 必 superseded 且有 archived_at；snapshot 必 pending；normal seq=0；无前缀断言） |
 | `instruction_pattern` | 正文命中指令注入模式 |
 
 审计只读；`flag_violations` 是唯一的标记动作。
@@ -603,7 +610,7 @@ status='degraded' AND julianday(updated_at) < julianday(now) - 180
 
 1. **衰减窗口未按维度区分**：设计写 context 90 天、其他 180 天；实现是所有非 taboo 统一 90 天降级、180 天归档。
 2. **`fix` 不转正**：复核 `fix` 只改文字，不改变状态、不清冲突；需要转正必须用 `confirm`。
-3. **管理端编辑绕过状态机**：后台条目编辑只校验状态名、置信范围与主题冲突，不校验 `_LEGAL_TRANSITIONS`；`degraded` 缺原因只是 warning。可能把 `archived` 直接改回 `active`，且日审是静态检查，未必能发现。
+3. **管理端编辑绕过状态机**：后台条目编辑只校验状态名、置信范围与主题冲突，不校验 `_LEGAL_TRANSITIONS`（manual 允许任意状态互转）；`degraded` 缺原因只是 warning。归档 `normal` 行会强制转 `trace`，`trace` 恢复前会查同键 `normal`；但 `snapshot`/`conflict` 的状态归一仍依赖代码分支，绕过管理端直接写库仍可能制造审计可发现的非法组合。
 4. **quote 约束在应用层**：`sources.quote` 是 `NOT NULL`，但 `entries` 本身没有“必须有证据”的数据库约束；绕过写入器直接写库可产生无证据条目，只能靠审计事后发现。
 5. **观察区人工队列不是复核队列**：`audit_pending` 只是审计流水，普通 `/review/queue` 不展示；需要管理端审计视图消费。
 6. **归并阈值有两套口径**：装配看“本次可见 taboo 数”，日批看“全量 taboo 数”，同一用户可能先由其中一条触发。

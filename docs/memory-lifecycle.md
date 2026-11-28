@@ -8,9 +8,9 @@
 
 1. **SQLite 是唯一真相源**：条目、证据、审计、任务、已见事件全部落库；YAML 只是可热更新的配置词表。
 2. **taboo 恒第一**：排序、必带、预算、冲突裁决、衰减豁免、词表冻结六个环节都单独硬编码，不依赖配置。
-3. **一条记忆 = 四元组 + 证据链**：`(user_source, user_id, dimension, topic)` 唯一；`entries.id = sources.entry_id = dimension_topic`。
+3. **一条记忆 = 四元组 + 证据链**：`(user_source, user_id, dimension, topic)` 只允许一条 `normal` 行；`entries.id` 是稳定 uuid 行键，`sources.entry_id` 指向它，与维度/主题无关。
 4. **无 quote 不入库**：写入器与审计双重把关；quote 是用户原话，不是模型摘要。
-5. **词表即边界**：维度/主题/作用域必须来自 taxonomy；词表外的话题只能进观察区或人工复核，不能静默落库。
+5. **词表即边界**：维度/主题必须来自 taxonomy；词表外的话题只能进观察区或人工复核，不能静默落库。
 6. **显式才直通**：`confidence ≥ gate.auto_min` 且 `kind == explicit` 才是 auto；`inferred` 置信压顶 0.8；低于 `review_min` 直接丢。
 7. **演进靠状态机**：`active ⇄ degraded → archived`，`pending_review/orphan_topic` 是待裁决入口；非法迁移单条隔离。
 8. **冲突 taboo 恒胜**：preference 与 taboo 同主题必然降级 `conflict_lost`（×0.8），并留互标与澄清待办。
@@ -25,7 +25,7 @@
 
 | 表 | 作用 | 关键约束 |
 |---|---|---|
-| `entries` | 记忆条目主体 | 五元组主键；`status` 五态；`id` 全局定位 |
+| `entries` | 记忆条目主体 | 六元组 `(user, dimension, topic, variant, variant_seq)` 唯一；`status` 五态；`id` 为稳定 uuid 行键 |
 | `sources` | 证据链（用户原话） | `quote NOT NULL`；`entry_id` 指向 `entries.id` |
 | `embeddings` | sqlite-vec 向量 | `entry_id` 主键；维度由配置固定 |
 | `review_history` | 复核/审计/失败流水 | 记录 `decision`、`actor`、`entry_version` |
@@ -65,7 +65,7 @@
 | `pipeline.known_ids_limit` | 200 | 注入抽取器的已知 id 上限 |
 | `pipeline.reinforce_top_k` | 20 | 无变化轮次 BM25 强化条数 |
 | `pipeline.trigger_long_message` | 300 | 长消息触发抽取（严格大于） |
-| `pipeline.max_body_chars` | 200 | body 截断长度 |
+| `pipeline.max_body_chars` | 200 | body 截断长度；同时是管理端创建/编辑的正文上限（校验取 `max(200, 配置值)`） |
 | `aggregator.degrade_days` | 90 | 无强化降级窗口（所有非 taboo 维度共用） |
 | `aggregator.degrade_confidence` | 0.70 | 降级置信上限（严格小于） |
 | 归档窗口 | 180 天 | 硬编码：degraded 且 `updated_at` 超期即归档 |
@@ -108,7 +108,7 @@
 
 ### 3.2 词表与主题边界
 
-- 维度、主题、作用域必须来自 `config/taxonomy.yaml`；词表外维度统一进观察区（`orphan`）。
+- 维度、主题必须来自 `config/taxonomy.yaml`；词表外维度统一进观察区（`orphan`）。
 - 词表外主题：非 taboo → 观察区；taboo → 强制复核（`force_review`），不会以新主题身份直接入库。
 - `disabled_topics` 只停用新写入：抽取直接丢弃；存量条目仍可读、可召回、可审计。
 - 主题别名 `topic_aliases` 只在 canonical 目标仍合法时改写，避免别名把条目带出词表。
@@ -125,7 +125,7 @@
 
 ### 3.4 主键、状态与一致性
 
-- 四元组唯一；同一主题不允许两条规范行。
+- 同一 `(user_source,user_id,dimension,topic)` 只允许一条 `normal` 行；唯一键是含 `variant,variant_seq` 的六元组。
 - `id` 与 `sources.entry_id` 必须同步；改键/合并必须迁移证据链。
 - 状态必须属于五态；迁移必须走合法边（见 §5），非法迁移抛 `IllegalTransition`，由写入器逐条隔离。
 - `normal` 行 `variant_seq=0`；`trace` 行必须 `archived`、`degraded_reason='superseded'` 且 `archived_at` 非空；`snapshot` 行必须 `pending_review`；`conflict` 行只能是 `active/degraded/archived`；`normal` 行不得 `archived`（归档必须先转 `trace`）。
@@ -229,7 +229,7 @@ POST /events
 - `ADD`：无 quote 拒绝；taboo 冲突则降级落库；否则 `active`。
 - `UPDATE`：旧值转 `variant='trace'` 的 archived 轨迹行，原行覆盖为新值；`pending_review` 先转 `variant='snapshot'` 腾出 normal 槽，再插新行。
 - `CONFLICT`：新值放 `variant='conflict'` 的副本行；双方降级或 taboo 单侧取胜。
-- `NOOP`：只强化，不改状态。
+- `NOOP`：只强化、不改状态；target 缺失或落在非 `active/degraded` 行（archived、pending_review）时不强化、不抛异常，记 `logger.warning` 后返回 `False`，避免整批回滚重放。
 - `ORPHAN`：写 `orphan_topic`，同 `topic_new` 复现只累加强化次数。
 
 ---
@@ -242,7 +242,7 @@ POST /events
 |---|---|---|
 | `active` | `degraded` | 冲突落败、日批 stale |
 | `active` | `archived` | 冲突对手被裁决后归档等 |
-| `active` | `pending_review` | 审计发现违规，转人工复核 |
+| `active` | `pending_review` | 审计发现违规，转人工复核（仅 `check_transition('audit')` 允许，普通写入路径不放行） |
 | `degraded` | `active` | 新证据达到复活门槛、复核 confirm、澄清裁决 |
 | `degraded` | `archived` | 日批 180 天归档 |
 | `pending_review` | `active` | 复核 confirm |
@@ -250,7 +250,7 @@ POST /events
 | `orphan_topic` | `active` | 观察区晋级、复核 confirm |
 | `orphan_topic` | `deleted` | 观察区废弃（物理删除） |
 
-`INSERT` 可以选择任意初始状态；`NOOP` 不改变状态，因此不校验迁移。
+`INSERT` 可以选择任意初始状态；`NOOP` 本身不改变状态，因此不校验迁移；但 target 缺失或落在非 `active/degraded` 行时直接跳过（返回 `False`）。合法边集按调用路径拆分：`AUTO_EDGES`（写入/日批）、`AUDIT_EDGES`（= `AUTO_EDGES` + `active→pending_review`）、`MANUAL_EDGES`（人工裁决全集）。
 
 ### 5.2 演进写法：原行覆盖 + 轨迹行
 
@@ -397,7 +397,7 @@ POST /events
 
 ### 8.2 日批晋级判定
 
-按 `topic_new` 分组，统计累计命中数（每行 `1 + reinforcements`）与最近 30 天活跃：
+按 `topic_new` 分组，统计累计命中数（每行 `1 + reinforcements`）与最近 30 天活跃；活跃度按 `last_seen_at` 判定（缺失时回退 `created_at`），同主题 orphan 每次复现都会刷新它：
 
 | 累计命中 / 近期活跃 | 处置 |
 |---|---|
@@ -508,8 +508,11 @@ status='degraded'
 AND variant IN ('normal','conflict')
 AND (variant='normal' OR conflict_with IS NULL)
 AND julianday(updated_at) < julianday(now) - 180
-→ status='archived', archived_at=now
 ```
+
+- `normal` 行：走 `writer.archive_as_trace`，原地转 `variant='trace'`、`variant_seq` 按同键 trace 续排、`status='archived'`、`degraded_reason='superseded'`，写 `archived_at` 并清 `superseded_by`；原降级原因先写 `review_history(decision='archived', actor='audit')`。让出 normal 槽位后，同键后续 `ADD` 可重新占用。
+- `conflict` 行：必须 `conflict_with IS NULL`（仍有待裁决对手的冲突等人工），只原地置 `status='archived'`、`archived_at`、`updated_at`，变体与序号不变。
+- 归档后对该 id 调 `resolve_conflicts(..., revive=False, clear_pending=True, archive_orphans=True)`：清掉其他行指向它的 `conflict_with`（否则标记悬空，`settled` 召回永不命中，而 normal 对手又不在复核队列），并把清空后已无对手的 `conflict` 行一并归档。
 
 因为衰减不刷 `updated_at`，180 天实际从最后一次正文写入起算。归档后不参与召回，也不能被普通 `UPDATE` 复活。
 
@@ -540,6 +543,7 @@ AND julianday(updated_at) < julianday(now) - 180
 - 词表写回前会备份到 `backup.root/config`；
 - `job_runs` 记录开始/结束、是否成功、统计 JSON 与错误；
 - 服务启动时执行 `PRAGMA integrity_check`，非 `ok` 拒绝启动。
+- schema 版本检查（`core/db.py` 的 `SCHEMA_VERSION`，当前 v3）：库中已有 `entries` 表且 `PRAGMA user_version` 低于当前版本时直接 `RuntimeError`，不做迁移，需删除数据库文件重建（如 `rm data/index.db*`）。`variant` 重构不迁移历史数据。
 
 ---
 
@@ -574,7 +578,7 @@ AND julianday(updated_at) < julianday(now) - 180
 - 硬删除：清空条目、证据、澄清、归并任务（`merge_tasks`）与向量；`admin_audit` 审计与 `events_seen` 幂等记录刻意保留。保留 tombstone 并写 `purged_at`；之后 restore 返回 `purged`。
 - tombstone 生效后：写入管线跳过且不调 LLM；装配返回空包；事件接口 410。
 - 备份中的旧数据最多滞留 30 天（由保留份数控制）。
-- 条目级物理删除：管理端 `GET /admin/api/entries/delete-preview` 预览目标与同维度同主题的全部 conflict 副本，`DELETE /admin/api/entries` 执行；公开 `DELETE /memory/{source}/{user_id}/entries/{entry_id}` 默认同样级联，目标不存在返回 204。
+- 条目级物理删除：管理端 `GET /admin/api/entries/delete-preview` 预览目标与同维度同主题的全部 conflict 副本，`DELETE /admin/api/entries` 执行；公开 `DELETE /memory/{source}/{native_id}/entries/{entry_id}` 默认同样级联，目标不存在返回 204。预览与执行在同一事务内（`BEGIN` 后重新预览），级联 id 集合与预览不一致时返回 409「条目已变化，请重新预览」。
 - 条目级删除不可恢复：清理 entries、sources、embeddings、review_history、pending_clarifications 引用、其他行 `conflict_with` 标记与 `superseded_by` 指针，并刷新 taboo 归并任务；操作写 `admin_audit`（公开 API 的 actor 取 `x-requested-by`）。
 - 复核台 `remove` 复用同一清理逻辑，但不级联 conflict，且保留 `updated_at` 乐观锁。
 
@@ -595,11 +599,15 @@ AND julianday(updated_at) < julianday(now) - 180
 
 审计只读；`flag_violations` 是唯一的标记动作。
 
+管理端写操作的拒绝路径也留痕：`POST /admin/api/entries` 命中同键已有 normal 行时写 `entry.create.rejected`、`reason='entry_exists'`；命中 tombstone 写 `reason='user_deleted'`；LLM 不可用写 `reason='llm_unavailable'`。`target` 取归一后的 `dimension_topic` 展示键，与成功路径的条目 id 区分。
+
 ### 12.3 管理端
 
 - 当前没有真实认证，`LOCAL_ADMIN` 拥有全部 12 项 capability。
-- 配置热更新：下一请求 / 下一轮日批生效；`db_path`、`taxonomy_path`、`embedding.dimensions` 只读。
+- 配置热更新：下一请求 / 下一轮日批生效；`db_path`、`taxonomy_path`、`embedding.dimensions` 只读。未知配置路径只进 warnings（提示「已忽略」），不计入 `changes`/`applied`。
 - 词表校验：维度/主题/priority 唯一；`disabled_topics` 必须属于 topics；topic_overrides 的 key 必须存在；回归样例 quote 非空。
+- 条目接口：`GET /admin/api/entries`（列表，另有 `/facets`、`/detail`）、`PATCH /admin/api/entries`（预检 `/validate-edit`）、`POST /admin/api/entries`（预检 `/validate-create`，词表 `GET /entries/topics`）、`GET /entries/delete-preview` + `DELETE /entries`（条目级删除）。
+- 手工创建/编辑：`user_source`/`user_id`/`dimension`/`topic` 先做首尾空白归一，再查重与落库；topic 会按别名归一为词表 canonical 值；正文上限取 `max(200, pipeline.max_body_chars)`。
 - priority 只影响召回排序；taboo 仍硬钉第一。
 
 ---

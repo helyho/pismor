@@ -131,6 +131,12 @@ CREATE TABLE IF NOT EXISTS fts_meta (
 CREATE TABLE IF NOT EXISTS vec_meta (
   key TEXT PRIMARY KEY, value TEXT
 );
+-- 快照清理收敛记录：每份 backup-*.db 已清除的 (用户) 组合，重复执行不重复重写。
+CREATE TABLE IF NOT EXISTS snapshot_purge_log (
+  snapshot TEXT NOT NULL, user_source TEXT NOT NULL, user_id TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  PRIMARY KEY (snapshot, user_source, user_id)
+);
 -- BM25 词法影子索引：terms = fts_terms(summary) 预分词串，rowid = entries.rowid。
 -- token 均为空格分隔词（分词在 UDF 完成），unicode61 恰好按空白切分。
 CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(terms, tokenize='unicode61');

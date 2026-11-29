@@ -38,10 +38,29 @@ def _has_embeddings(conn) -> bool:
     ).fetchone() is not None
 
 
+def _log(conn, snapshot: str, users) -> None:
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with conn:
+        for user_source, user_id in users:
+            conn.execute(
+                "INSERT OR REPLACE INTO snapshot_purge_log VALUES (?,?,?,?)",
+                (snapshot, user_source, user_id, now))
+
+
+def _user_present(conn, user_source: str, user_id: str) -> bool:
+    for table in _USER_TABLES:
+        if conn.execute(f"SELECT 1 FROM {table} WHERE user_source=? AND user_id=? LIMIT 1",
+                        (user_source, user_id)).fetchone():
+            return True
+    return _has_embeddings(conn) and conn.execute(
+        "SELECT 1 FROM embeddings WHERE user_source=? AND user_id=? LIMIT 1",
+        (user_source, user_id)).fetchone() is not None
+
+
 def purge_snapshots(conn, backup_dir, *, vacuum: bool = True) -> dict:
-    """把 purged 用户从每份 backup-*.db 清除；返回 {snapshots, purged, skipped}。"""
+    """把 purged 用户从每份 backup-*.db 清除；返回 {snapshots, purged, rewritten, skipped}。"""
     backup_dir = Path(backup_dir)
-    stats = {"snapshots": 0, "purged": 0, "skipped": 0}
+    stats = {"snapshots": 0, "purged": 0, "rewritten": 0, "skipped": 0}
     users = purged_users(conn)
     if not users or not backup_dir.is_dir():
         return stats
@@ -54,8 +73,17 @@ def purge_snapshots(conn, backup_dir, *, vacuum: bool = True) -> dict:
         if not todo:
             stats["skipped"] += 1
             continue
+        all_todo = list(todo)
         sconn = _open_snapshot(snap)
         try:
+            # 当日快照可能已不含被删用户（备份发生在 hard delete 之后）：跳过重写，
+            # 只记账，避免每天把干净快照全量 VACUUM 一遍。
+            todo = [u for u in todo if _user_present(sconn, *u)]
+            if not todo:
+                sconn.close()
+                _log(conn, snap.name, all_todo)
+                stats["skipped"] += 1
+                continue
             for user_source, user_id in todo:
                 for table in _USER_TABLES:
                     sconn.execute(f"DELETE FROM {table} WHERE user_source=? AND user_id=?",
@@ -75,11 +103,7 @@ def purge_snapshots(conn, backup_dir, *, vacuum: bool = True) -> dict:
         except Exception:
             sconn.close()
             raise
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with conn:
-            for user_source, user_id in todo:
-                conn.execute(
-                    "INSERT OR REPLACE INTO snapshot_purge_log VALUES (?,?,?,?)",
-                    (snap.name, user_source, user_id, now))
+        _log(conn, snap.name, todo)
         stats["purged"] += len(todo)
+        stats["rewritten"] += 1
     return stats

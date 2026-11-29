@@ -85,3 +85,22 @@ def test_no_purged_users_leaves_snapshots_untouched(tmp_path):
     stats = purge_snapshots(conn, tmp_path / "backups")
     assert stats["purged"] == 0
     assert [(p.name, p.stat().st_mtime_ns) for p in snaps] == before
+
+
+def test_snapshot_without_purged_user_is_not_rewritten(tmp_path):
+    """备份发生在 hard delete 之后：快照本就干净，只记账不重写。"""
+    conn = get_conn(tmp_path / "main.db")
+    init_schema(conn, 2, chunk_size=64)
+    _seed(conn)
+    for table in ("entries", "sources", "review_history",
+                  "pending_clarifications", "merge_tasks"):
+        conn.execute(f"DELETE FROM {table} WHERE user_id='u1'")
+    conn.execute("DELETE FROM embeddings WHERE user_id='u1'")
+    conn.commit()
+    snaps = _snapshots(conn, tmp_path / "backups")
+    before = [p.stat().st_mtime_ns for p in snaps]
+
+    stats = purge_snapshots(conn, tmp_path / "backups")
+    assert stats["rewritten"] == 0 and stats["skipped"] == 2
+    assert [p.stat().st_mtime_ns for p in snaps] == before
+    assert purge_snapshots(conn, tmp_path / "backups")["skipped"] == 2

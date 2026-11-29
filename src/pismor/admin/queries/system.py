@@ -158,8 +158,49 @@ def get_stats(conn: sqlite3.Connection) -> dict:
     }
 
 
-def list_admin_audit(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
-    return [
+def _audit_filters(actor, action, target, since, until):
+    clauses = []
+    params = []
+    if actor:
+        clauses.append("actor=?")
+        params.append(actor)
+    if action:
+        clauses.append("action=?")
+        params.append(action)
+    if target:
+        clauses.append("target LIKE ?")
+        params.append(target + "%")
+    if since:
+        clauses.append("ts>=?")
+        params.append(since)
+    if until:
+        clauses.append("ts<=?")
+        params.append(until)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    return where, params
+
+
+def list_admin_audit(
+    conn: sqlite3.Connection,
+    limit: int = 50,
+    offset: int = 0,
+    *,
+    actor: str | None = None,
+    action: str | None = None,
+    target: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> dict:
+    where, params = _audit_filters(actor, action, target, since, until)
+    total = conn.execute(
+        f"SELECT COUNT(*) AS n FROM admin_audit{where}", params
+    ).fetchone()["n"]
+    rows = conn.execute(
+        "SELECT id, actor, action, target, ts, detail FROM admin_audit"
+        f"{where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+        (*params, limit, offset),
+    )
+    items = [
         {
             "id": row["id"],
             "actor": row["actor"],
@@ -168,9 +209,26 @@ def list_admin_audit(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
             "ts": row["ts"],
             "detail": row["detail"],
         }
+        for row in rows
+    ]
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+def get_audit_facets(conn: sqlite3.Connection, limit: int = 200) -> dict:
+    actions = [
+        row["action"]
         for row in conn.execute(
-            "SELECT id, actor, action, target, ts, detail FROM admin_audit"
-            " ORDER BY ts DESC, id DESC LIMIT ?",
+            "SELECT action, COUNT(*) AS n FROM admin_audit"
+            " GROUP BY action ORDER BY n DESC, action LIMIT ?",
             (limit,),
         )
     ]
+    actors = [
+        row["actor"]
+        for row in conn.execute(
+            "SELECT actor, COUNT(*) AS n FROM admin_audit"
+            " GROUP BY actor ORDER BY n DESC, actor LIMIT ?",
+            (limit,),
+        )
+    ]
+    return {"actions": actions, "actors": actors}

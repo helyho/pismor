@@ -30,6 +30,17 @@ class _Base(BaseModel):
             raise ValueError("must not contain control characters")
         return value
 
+    @field_validator("event_id")
+    @classmethod
+    def _normalize_event_id(cls, value: str | None) -> str | None:
+        """幂等键统一 strip：' x' 与 'x' 必须是同一事件，否则可绕过 events_seen。"""
+        if value is None:
+            return None
+        value = value.strip()
+        if _KEY_UNSAFE_CHARS.search(value):
+            raise ValueError("must not contain control characters")
+        return value
+
     @field_validator("ts")
     @classmethod
     def _validate_ts(cls, value: str) -> str:
@@ -44,14 +55,24 @@ class _Base(BaseModel):
 
 
 def canonical_hash(ev: dict) -> str:
-    payload = json.dumps({k: ev.get(k) for k in ("source", "user_ref", "ts", "content", "messages")},
+    """缺 event_id 时的内容哈希：只取该事件类型实际消费的字段。
+
+    conversation 带 content（或 text 带 messages）不应改变幂等键，也不受
+    对方字段的体积上限约束。
+    """
+    keys = ["source", "user_ref", "ts"]
+    if (ev.get("event_type") or "text") == "conversation":
+        keys.append("messages")
+    else:
+        keys.append("content")
+    payload = json.dumps({k: ev.get(k) for k in keys},
                          ensure_ascii=False, sort_keys=True)
     return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
 class ConversationEvent(_Base):
     event_type: Literal["conversation"] = "conversation"
-    session_id: str = Field(max_length=256)
+    session_id: str = Field(min_length=1, max_length=256)
     # 轮次只用于排序/展示：负数或超大值会污染提示词与统计，入库侧限幅。
     turn: int = Field(ge=0, le=1_000_000)
     messages: list[dict] = Field(min_length=1)  # [{"role": "user"|"assistant", "text": str}]
@@ -80,6 +101,13 @@ class ConversationEvent(_Base):
 class TextEvent(_Base):
     event_type: Literal["text"] = "text"
     content: str = Field(min_length=1)  # 上限 max_length 由 intake 按 settings.intake 校验
+
+    @field_validator("content")
+    @classmethod
+    def _validate_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("content must be non-empty")
+        return value
     title: str | None = Field(default=None, max_length=200)
     # origin_ref 会写入 sources 并参与证据链展示：无上限时单事件可写入任意长文本。
     origin_ref: str | None = Field(default=None, max_length=512)

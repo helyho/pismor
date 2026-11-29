@@ -56,7 +56,7 @@ def test_settings_save_preserves_comments_and_updates_store(tmp_path):
     assert client.app.state.settings_store.current().gate.auto_min == 0.9
     assert "单次请求超时" in (tmp_path / "settings.yaml").read_text(encoding="utf-8")
     audit = client.get("/admin/api/system/audit").json()
-    assert any(item["action"] == "settings.save" for item in audit)
+    assert any(item["action"] == "settings.save" for item in audit["items"])
 
     stale = client.put(
         "/admin/api/config/settings",

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { api, ApiError } from '@/api/client'
-import type { AdminAudit, JobRun, SystemHealth, SystemStats } from '@/api/types'
+import type { AdminAudit, AdminAuditList, JobRun, SystemHealth, SystemStats } from '@/api/types'
 import { formatDateTime } from '@/utils/format'
 
 const health = ref<SystemHealth | null>(null)
@@ -78,12 +78,12 @@ async function load(): Promise<void> {
       api<SystemHealth>('/system/health'),
       api<SystemStats>('/system/stats'),
       api<JobRun[]>('/system/jobs?limit=20'),
-      api<AdminAudit[]>('/system/audit?limit=50'),
+      api<AdminAuditList>('/system/audit?limit=50'),
     ])
     health.value = h
     stats.value = s
     jobs.value = j
-    audits.value = a
+    audits.value = a.items
   } catch (e) {
     error.value = errorText(e)
   } finally {

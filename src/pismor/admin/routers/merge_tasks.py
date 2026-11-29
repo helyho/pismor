@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from pismor.admin.audit import record_admin_audit
+from pismor.admin.audit import record_admin_audit_safe
 from pismor.admin.deps import Principal, get_settings, require
 from pismor.admin.schemas import (
     MergeTaskListOut,
@@ -49,8 +49,8 @@ def resolve_merge_task(
             row = merge_task.resolve(conn, task_id, payload.status, payload.note)
             if row is None:
                 raise HTTPException(status_code=404, detail="open task not found")
-            record_admin_audit(
-                conn, principal, "merge_task.resolve", str(task_id),
-                {"status": payload.status, "note": payload.note},
-            )
+    record_admin_audit_safe(
+        settings.db_path, principal, "merge_task.resolve", str(task_id),
+        {"status": payload.status, "note": payload.note},
+    )
     return row

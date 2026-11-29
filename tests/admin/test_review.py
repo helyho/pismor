@@ -454,5 +454,11 @@ def test_rekey_avoids_variant_seq_collisions(tmp_path):
             "SELECT variant, variant_seq FROM entries"
             " WHERE dimension='preference' AND topic='format'").fetchall()
     assert sorted((r["variant"], r["variant_seq"]) for r in rows) == [
-        ("conflict", 1), ("conflict", 2), ("normal", 0),
-        ("trace", 1), ("trace", 2)]
+        ("conflict", 1), ("conflict", 2), ("normal", 0), ("trace", 1)]
+    with closing(get_conn(db_path)) as conn:
+        old_rows = conn.execute(
+            "SELECT variant, variant_seq FROM entries"
+            " WHERE dimension='preference' AND topic='style'").fetchall()
+    # trace 归档行保留原键，历史证据不被改写
+    assert sorted((r["variant"], r["variant_seq"]) for r in old_rows) == [
+        ("trace", 1)]

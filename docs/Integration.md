@@ -130,6 +130,7 @@ text 事件跳过触发分级、直通抽取。内容默认视为用户本人的
 - 去重键是 `(source, event_id)`：同一 `source` 下同 ID 只处理一次，重复请求返回 `200 {"deduplicated": true}`。
 - `force_extract` 不参与 hash，且只对首次提交生效；事后想补抽，必须换新的 `event_id`（或 `ts`）。
 - 管线后台失败时会撤销“已见”标记，因此**用同一个 `event_id` 重发可以重放**。
+- 重放前会检查该事件是否已产出 `active`/`degraded` 条目；已产出则直接跳过，避免重复生成历史轨迹与强化。只有 `pending_review` 产物时仍会继续重放自动档。
 - 事件已登记后用户才行使用删除权时，管线会跳过该事件并撤销“已见”标记；管理后台恢复该用户后，用同一 `event_id` 重发即可入库。
 - 上报的 `ts` 超出「未来 5 分钟 / 过去 365 天」时，服务回落到接收时间（避免未来时间戳让条目永不归档），事件仍正常处理。
 
@@ -339,7 +340,8 @@ curl -s -X DELETE http://127.0.0.1:8300/memory/chat_prod/u_10086 \
 ### 6.4 管理后台
 
 - 页面：`http://127.0.0.1:8300/admin`（需先构建 `web/dist`）。
-- API 前缀：`/admin/api`，包含复核、条目、用户、词表、配置、系统状态/任务/审计。
+- API 前缀：`/admin/api`，包含复核、条目、用户、词表、配置、系统状态/任务、操作日志。
+- 操作日志页：`/admin/logs`；接口 `GET /admin/api/system/audit`（`limit`/`offset`/`actor`/`action`/`target`/`since`/`until`，返回 `{items,total,limit,offset}`）与 `GET /admin/api/system/audit/facets`。
 - 条目接口：`GET /admin/api/entries`（列表，另有 `/facets`、`/detail`）、`PATCH /admin/api/entries`（编辑，预检 `/validate-edit`）、`POST /admin/api/entries`（手工创建，预检 `/validate-create`，词表 `GET /entries/topics`）；条目级删除为 `GET /entries/delete-preview` 预览 + `DELETE /entries` 执行。
 - 手工创建/编辑会先对 `user_source`/`user_id`/`dimension`/`topic` 做首尾空白归一，再查重与落库；正文上限取 `pipeline.max_body_chars`（不低于 200）。
 - 编辑与创建共用同一套安全规则：`instruction_detected`、`sensitive_detail`、taboo 维度按最近一条来源引文判定的 `quote_not_negated`，以及敏感主题置信上限；命中即 `422`，`detail.codes` 给出稳定错误码。
@@ -347,6 +349,8 @@ curl -s -X DELETE http://127.0.0.1:8300/memory/chat_prod/u_10086 \
 - 预览返回 `impacts`（条目/来源/复核记录/向量/待澄清的全量删除计数）与 `recall_unlocked`（删除 conflict 副本后会解除冲突锁定、立即进入召回的条目），界面需显著展示；已删除用户的预览带 `user_deleted=true`。
 - 删除已删除用户的残留默认 `410`；需 `force=true` 且具备 `memory.purge_tombstoned` 权限（见 §6.3）。
 - 编辑与删除的审计只记录元数据与内容摘要（`changed_fields`、`before/after` 的 `summary` 与 `body_sha256`），不保存正文原文。
+- **审计边界**：`admin_audit` 是 best-effort 操作日志，不保证每次操作都有记录；审计写入失败只记 WARNING，绝不影响业务成败（不返回 503、不回滚删除/编辑）。它用于排障与操作回看，不作为合规凭据；不采集 IP/请求 ID，也没有完整性校验与自动保留策略。删除的 `deleted_ids` 在审计缺失时会出现在应用日志中。
+保留策略：`admin.audit_keep_days`（默认 0 = 永久），由日批清理更早的行。
 - **当前没有真实认证**：`get_principal` 恒返回本地管理员。不要直接暴露到公网；如必须，放在网关鉴权之后。
 
 ## 7. 安全与合规

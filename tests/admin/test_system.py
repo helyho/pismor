@@ -85,7 +85,7 @@ def test_system_health_jobs_stats_audit(tmp_path):
 
     audit = client.get("/admin/api/system/audit")
     assert audit.status_code == 200
-    assert audit.json()[0]["action"] == "config.save"
+    assert audit.json()["items"][0]["action"] == "config.save"
 
 
 def test_system_capability_required(tmp_path):
@@ -94,3 +94,42 @@ def test_system_capability_required(tmp_path):
         "viewer", "只读", ("viewer",), frozenset()
     )
     assert client.get("/admin/api/system/health").status_code == 403
+
+
+def test_audit_filters_and_pagination(tmp_path):
+    client = _app(tmp_path)
+    _seed(client)
+    db_path = client.app.state.settings_store.current().db_path
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "INSERT INTO admin_audit (actor,action,target,ts,detail)"
+            " VALUES ('ops','entry.delete','webchat/u1/entry1',"
+            "'2026-11-21T00:00:00+00:00','{\"deleted\": [\"entry1\"]}')"
+        )
+        conn.commit()
+
+    filtered = client.get("/admin/api/system/audit", params={"action": "config.save"})
+    assert filtered.status_code == 200
+    body = filtered.json()
+    assert body["total"] == 1
+    assert body["items"][0]["action"] == "config.save"
+
+    paged = client.get("/admin/api/system/audit", params={"limit": 1, "offset": 1})
+    assert paged.status_code == 200
+    assert paged.json()["total"] == 2
+    assert len(paged.json()["items"]) == 1
+
+    by_target = client.get("/admin/api/system/audit", params={"target": "config/"})
+    assert by_target.json()["total"] == 1
+
+    by_since = client.get(
+        "/admin/api/system/audit", params={"since": "2026-11-21T00:00:00+00:00"})
+    assert by_since.json()["total"] == 1
+
+    facets = client.get("/admin/api/system/audit/facets")
+    assert facets.status_code == 200
+    assert "config.save" in facets.json()["actions"]
+    assert "local-admin" in facets.json()["actors"]
+
+    assert client.get(
+        "/admin/api/system/audit", params={"limit": 201}).status_code == 422

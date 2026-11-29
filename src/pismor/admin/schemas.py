@@ -1,6 +1,8 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from pismor.core.schemas import _KEY_UNSAFE_CHARS
 
 
 class PrincipalOut(BaseModel):
@@ -344,6 +346,10 @@ class EntryEditCheckOut(BaseModel):
     codes: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     conflicts: list[EntryEditConflict] = Field(default_factory=list)
+    # 预检必须回传实际写入值：归一后的 canonical topic 与 cap 后置信度
+    topic: str | None = None
+    confidence: float | None = None
+    predicted_status: str | None = None
 
 
 class EntryEditOut(BaseModel):
@@ -423,7 +429,15 @@ class EntryCreateIn(BaseModel):
     body: str
     quote: str
     confidence: float = 1.0
-    origin_ref: str | None = None
+    # 与 /events 的 TextEvent.origin_ref 同口径：证据链展示字段，限长且禁控制字符
+    origin_ref: str | None = Field(default=None, max_length=512)
+
+    @field_validator("origin_ref")
+    @classmethod
+    def _validate_origin_ref(cls, value: str | None) -> str | None:
+        if value is not None and _KEY_UNSAFE_CHARS.search(value):
+            raise ValueError("origin_ref must not contain control characters")
+        return value
 
 
 class EntryConflictRow(BaseModel):
@@ -528,3 +542,15 @@ class AdminAuditOut(BaseModel):
     target: str
     ts: str
     detail: str | None = None
+
+
+class AdminAuditListOut(BaseModel):
+    items: list[AdminAuditOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class AdminAuditFacetsOut(BaseModel):
+    actions: list[str]
+    actors: list[str]

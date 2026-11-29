@@ -76,3 +76,6 @@ backup:
 
 serve:
   daily_interval_seconds: 86400   # 日批循环间隔
+
+admin:
+  audit_keep_days: 0              # 管理操作日志保留天数；0 = 永久保留

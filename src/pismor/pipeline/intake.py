@@ -43,6 +43,7 @@ def intake_event(conn, event: dict, *, max_content_chars: int = 8192,
     event["event_type"] = ev.event_type
     # 键归一后回写：api 的墓碑预检与后台管线都按 strip 后的口径读写（审查 #1）
     event["source"], event["user_ref"] = ev.source, ev.user_ref
+    event["event_id"] = ev.event_id
     if isinstance(ev, ConversationEvent):
         event["force_extract"] = ev.force_extract is True
         _check_conversation_limits(

@@ -1,12 +1,10 @@
 """运行配置：注释、校验、保存、备份、恢复。"""
 from __future__ import annotations
 
-from contextlib import closing
-
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from pismor.admin import config_flow
-from pismor.admin.audit import record_admin_audit
+from pismor.admin.audit import record_admin_audit_safe
 from pismor.admin.config_service import settings_to_data, validate_settings
 from pismor.admin.deps import Principal, get_settings, require
 from pismor.admin.schemas import ConfigBackupOut, ConfigValidateIn, ConfigWriteIn, ConfigWriteOut
@@ -20,7 +18,6 @@ from pismor.core.config_files import (
     read_yaml,
     roundtrip_yaml,
 )
-from pismor.core.db import get_conn
 
 router = APIRouter(prefix="/admin/api/config/settings", tags=["admin-config"])
 
@@ -37,12 +34,8 @@ def _parse_payload(payload: ConfigValidateIn | ConfigWriteIn):
 
 
 def _audit(settings, principal: Principal, action: str, target: str, detail) -> None:
-    try:
-        with closing(get_conn(settings.db_path)) as conn:
-            with conn:
-                record_admin_audit(conn, principal, action, target, detail)
-    except Exception:  # 审计失败不阻断配置保存
-        pass
+    # 审计是 best-effort：失败只记日志，不影响本次保存
+    record_admin_audit_safe(settings.db_path, principal, action, target, detail)
 
 
 def _target(request: Request, settings, principal: Principal) -> config_flow.ConfigTarget:

@@ -89,7 +89,7 @@ def _payload(entry_id="preference_style", **overrides):
         "entry_id": entry_id,
         "expected_version": VERSION,
         "new_dimension": "fact",
-        "new_topic": "tone",
+        "new_topic": "skill",
         "confidence": 0.8,
         "status": "active",
         "summary": "new summary",
@@ -104,17 +104,17 @@ def test_edit_check_conflict_and_validation(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
         _insert_entry(conn, dimension="preference", topic="style")
-        _insert_entry(conn, dimension="fact", topic="tone")
+        _insert_entry(conn, dimension="fact", topic="skill")
 
     res = client.post("/admin/api/entries/validate-edit", json=_payload())
     assert res.status_code == 200
     body = res.json()
     assert body["ok"] is False
-    assert body["conflicts"][0]["id"] == "fact_tone"
+    assert body["conflicts"][0]["id"] == "fact_skill"
 
     res = client.patch("/admin/api/entries", json=_payload())
     assert res.status_code == 409
-    assert res.json()["detail"]["conflicts"][0]["id"] == "fact_tone"
+    assert res.json()["detail"]["conflicts"][0]["id"] == "fact_skill"
 
     res = client.patch("/admin/api/entries", json=_payload(new_dimension="missing"))
     assert res.status_code == 422
@@ -169,7 +169,7 @@ def test_edit_renames_entry_and_syncs_references(tmp_path):
             (entry_id,),
         ).fetchone()
         assert entry["dimension"] == "fact"
-        assert entry["topic"] == "tone"
+        assert entry["topic"] == "skill"
         assert entry["summary"] == "new summary"
         assert entry["body"] == "body"
         assert conn.execute(
@@ -194,7 +194,7 @@ def test_edit_renames_entry_and_syncs_references(tmp_path):
             "SELECT actor, action, target FROM admin_audit ORDER BY id DESC LIMIT 1"
         ).fetchone()
         assert (audit["actor"], audit["action"], audit["target"]) == (
-            "local-admin", "entry.edit", "fact_tone",
+            "local-admin", "entry.edit", "fact_skill",
         )
 
 
@@ -388,7 +388,7 @@ def test_rekey_avoids_variant_seq_collisions(tmp_path):
     with closing(get_conn(db_path)) as conn:
         entry_id = _insert_entry(conn, dimension="preference", topic="style")
         for dim, topic, tag in (("preference", "style", "src"),
-                                ("fact", "tone", "dst")):
+                                ("fact", "skill", "dst")):
             conn.execute(
                 "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
                 "status,body,summary,created_at,updated_at,last_reinforced_at,"
@@ -410,10 +410,16 @@ def test_rekey_avoids_variant_seq_collisions(tmp_path):
     with closing(get_conn(db_path)) as conn:
         rows = conn.execute(
             "SELECT variant, variant_seq FROM entries"
-            " WHERE dimension='fact' AND topic='tone'").fetchall()
+            " WHERE dimension='fact' AND topic='skill'").fetchall()
     assert sorted((r["variant"], r["variant_seq"]) for r in rows) == [
-        ("conflict", 1), ("conflict", 2), ("normal", 0),
-        ("trace", 1), ("trace", 2)]
+        ("conflict", 1), ("conflict", 2), ("normal", 0), ("trace", 1)]
+    with closing(get_conn(db_path)) as conn:
+        old_rows = conn.execute(
+            "SELECT variant, variant_seq FROM entries"
+            " WHERE dimension='preference' AND topic='style'").fetchall()
+    # trace 归档行保留原键，历史证据不被改写
+    assert sorted((r["variant"], r["variant_seq"]) for r in old_rows) == [
+        ("trace", 1)]
 
 
 def test_edit_body_limit_follows_config(tmp_path):

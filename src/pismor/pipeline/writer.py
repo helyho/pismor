@@ -659,13 +659,14 @@ def rekey_topic(conn, us, uid, src_dim, src_topic, dst_dim, dst_topic, now,
 
     与 _move_topic_variants（merge 用，只迁非 normal）不同，这里包含 normal：
     管理端编辑与复核归一都是整键搬迁。``exclude_id`` 是已被调用方单独改键的主行。
+    trace 归档行不跟随：历史证据保留原键，避免改写已归档版本的主题。
     """
     if (src_dim, src_topic) == (dst_dim, dst_topic):
         return
     rows = conn.execute(
         "SELECT id, variant FROM entries WHERE user_source=? AND user_id=?"
-        " AND dimension=? AND topic=? AND id<>?",
-        (us, uid, src_dim, src_topic, exclude_id or "")).fetchall()
+        " AND dimension=? AND topic=? AND id<>? AND variant<>?",
+        (us, uid, src_dim, src_topic, exclude_id or "", VARIANT_TRACE)).fetchall()
     for row in rows:
         if row["variant"] == VARIANT_NORMAL:
             # normal 的唯一槽位序号恒为 0；目标键已有 normal 时由上层预检拦下

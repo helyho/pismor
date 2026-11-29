@@ -274,3 +274,128 @@ def test_edit_audit_records_changed_fields_and_hashes(tmp_path):
     assert detail["before"]["body_sha256"] == hashlib.sha256(b"old body").hexdigest()
     assert detail["after"]["summary"] == "old summary"
     assert detail["after"]["body_sha256"] == hashlib.sha256(b"new body").hexdigest()
+
+
+# ---- 预检与提交一致性 / 键归一 / taboo 降级 ----
+
+
+def test_validate_edit_reports_stale_version(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn)
+
+    res = client.post(
+        "/admin/api/entries/validate-edit",
+        json=_payload(expected_version="2025-01-01T00:00:00+00:00"),
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is False
+    assert "stale" in body["codes"]
+
+
+def test_validate_edit_returns_normalized_topic_and_capped_confidence(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn)
+
+    res = client.post(
+        "/admin/api/entries/validate-edit",
+        json=_payload(new_dimension="fact", new_topic="健康", confidence=0.9),
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["topic"] == "health"
+    assert body["confidence"] is not None
+    assert body["confidence"] < 0.9
+
+
+def test_edit_to_same_topic_taboo_degrades(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn, "taboo_tool", dimension="taboo", topic="tool")
+        _insert(conn)
+
+    res = _patch(client, _payload(new_topic="tool"))
+    assert res.status_code == 200, res.text
+    assert any("禁忌" in w for w in res.json()["warnings"])
+
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute(
+            "SELECT * FROM entries WHERE id='preference_style'").fetchone()
+        assert row["dimension"] == "preference"
+        assert row["topic"] == "tool"
+        assert row["variant"] == "conflict"
+        assert row["status"] == "degraded"
+        assert row["degraded_reason"] == "conflict_lost"
+        assert abs(row["confidence"] - 0.72) < 1e-9
+        marks = json.loads(conn.execute(
+            "SELECT conflict_with FROM entries WHERE id='taboo_tool'").fetchone()["conflict_with"])
+        assert "preference_style" in marks
+
+
+def test_edit_to_foreign_topic_on_key_change_is_rejected(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn)
+
+    res = _patch(client, _payload(new_topic="not_in_taxonomy"))
+    assert res.status_code == 422
+    assert "foreign" in res.json()["detail"]["codes"]
+
+
+def test_edit_same_key_foreign_topic_still_allowed(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn, "preference_legacy", topic="legacy_outside")
+
+    res = _patch(
+        client,
+        _payload("preference_legacy", new_topic="legacy_outside", body="new body"),
+    )
+    assert res.status_code == 200, res.text
+    assert any("词表" in w for w in res.json()["warnings"])
+    with closing(get_conn(db_path)) as conn:
+        assert conn.execute(
+            "SELECT body FROM entries WHERE id='preference_legacy'").fetchone()["body"] == "new body"
+
+
+def test_create_rejects_bad_origin_ref(tmp_path):
+    client, _ = _make(tmp_path)
+    payload = {
+        "user_source": "webchat",
+        "user_id": "u1",
+        "dimension": "preference",
+        "topic": "style",
+        "summary": "s",
+        "body": "b",
+        "quote": "q",
+        "origin_ref": "x" * 513,
+    }
+    assert client.post("/admin/api/entries", json=payload).status_code == 422
+
+    payload["origin_ref"] = "x\x01y"
+    assert client.post("/admin/api/entries", json=payload).status_code == 422
+
+
+def test_padded_keys_locate_existing_entry(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn)
+
+    padded = {"user_source": " webchat ", "user_id": " u1 "}
+    check = client.post(
+        "/admin/api/entries/validate-edit",
+        json=_payload(**padded),
+    )
+    assert check.status_code == 200, check.text
+    assert check.json()["ok"] is True
+
+    assert _patch(client, _payload(**padded)).status_code == 200
+
+    res = client.delete(
+        "/admin/api/entries",
+        params={**padded, "entry_id": "preference_style"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["deleted"] == ["preference_style"]

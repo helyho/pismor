@@ -47,6 +47,12 @@ const router = createRouter({
           meta: { title: '系统', capability: 'system.read' },
         },
         {
+          path: 'logs',
+          name: 'logs',
+          component: () => import('@/views/LogsView.vue'),
+          meta: { title: '日志', capability: 'system.read' },
+        },
+        {
           path: 'config',
           name: 'config',
           component: () => import('@/views/ConfigView.vue'),

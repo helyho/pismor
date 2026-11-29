@@ -57,6 +57,29 @@ class CheckResult:
     normalized_topic: str
 
 
+def resolve_keys(conn, user_source: str, user_id: str) -> tuple[str, str]:
+    """定位用户键：原值优先，strip 兜底；tombstone 先于 entries。
+
+    兼容两种存量：带空格的旧键用原值命中；strip 后的新键用兜底命中。
+    两者都不存在时返回原值（写入口仍会 strip 后落库）。
+    """
+    pair = (user_source, user_id)
+    stripped = ((user_source or "").strip(), (user_id or "").strip())
+    if pair == stripped or not stripped[0] or not stripped[1]:
+        return pair
+    candidates = (pair, stripped)
+    for cand in candidates:
+        if is_tombstoned(conn, *cand):
+            return cand
+    for cand in candidates:
+        row = conn.execute(
+            "SELECT 1 FROM entries WHERE user_source=? AND user_id=? LIMIT 1", cand,
+        ).fetchone()
+        if row is not None:
+            return cand
+    return pair
+
+
 def _entry_row(conn, *, user_source: str, user_id: str, entry_id: str):
     return conn.execute(
         "SELECT * FROM entries WHERE user_source=? AND user_id=? AND id=?",
@@ -236,6 +259,21 @@ def find_near_taboo(
     return None
 
 
+def find_same_topic_taboo(
+    conn, user_source: str, user_id: str, dimension: str, topic: str,
+) -> dict | None:
+    """同 (user, topic) 的存活 taboo 规范行；与 writer._find_taboo 同口径。"""
+    if dimension == "taboo":
+        return None
+    row = conn.execute(
+        f"SELECT {_conflict_columns()} FROM entries"
+        " WHERE user_source=? AND user_id=? AND dimension='taboo' AND topic=?"
+        " AND variant='normal' AND status IN ('active','degraded')",
+        (user_source, user_id, topic),
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def check_entry_create(
     conn, taxonomy, *, user_source, user_id, dimension, topic,
     summary, body, quote, confidence, max_body_chars: int = 200,
@@ -294,6 +332,7 @@ def check_entry_edit(
     summary: str,
     body: str,
     degraded_reason: str | None = None,
+    expected_version: str | None = None,
     max_body_chars: int = 200,
 ) -> dict:
     errors: list[str] = []
@@ -321,24 +360,33 @@ def check_entry_edit(
             "warnings": [],
             "conflicts": [],
         }
+    if expected_version is not None and row["updated_at"] != expected_version:
+        return {
+            "ok": False,
+            "errors": ["条目已变化，请刷新后重试"],
+            "codes": ["stale"],
+            "warnings": [],
+            "conflicts": [],
+        }
 
     new_dimension = (new_dimension or "").strip()
     new_topic = (new_topic or "").strip()
     summary = (summary or "").strip()
     body = (body or "").strip()
+    key_changed = (new_dimension, new_topic) != (row["dimension"], row["topic"])
 
     if status not in STATUSES:
         errors.append(f"未知状态: {status}")
         codes.append("unknown_status")
-    # 组装校验原语；编辑无 quote 输入（None 跳过），词表外/停用仅警告（编辑兼容），
-    # FieldError 的 message 即面向用户的既有文案
+    # 组装校验原语；编辑无 quote 输入（None 跳过）。词表外/停用只在键未变时降级为
+    # warning（存量兼容）；改键等同于新建，必须过词表硬校验。
     content_errors = check_content(
         summary, body, None, confidence, max_body=max(200, max_body_chars),
     )
     errors.extend(fe.message for fe in content_errors)
     codes.extend(fe.code for fe in content_errors)
     new_topic, topic_errors, topic_warnings = check_taxonomy(
-        taxonomy, new_dimension, new_topic, allow_foreign=True,
+        taxonomy, new_dimension, new_topic, allow_foreign=not key_changed,
     )
     errors.extend(fe.message for fe in topic_errors)
     codes.extend(fe.code for fe in topic_errors)
@@ -366,6 +414,23 @@ def check_entry_edit(
     if status == "degraded" and not (degraded_reason or "").strip():
         warnings.append("状态为降级但未填写降级原因")
 
+    # 编辑改键命中存活 taboo：与新建同规则降级，不硬拒（人工仍可覆盖）
+    taboo_conflict = None
+    predicted_status = None
+    if key_changed and status != "archived" and new_dimension != "taboo":
+        taboo = find_same_topic_taboo(
+            conn, user_source, user_id, new_dimension, new_topic,
+        )
+        if taboo is None:
+            taboo = find_near_taboo(
+                conn, user_source, user_id, new_dimension, new_topic,
+            )
+        if taboo is not None:
+            taboo_conflict = {"id": taboo["id"], "topic": taboo["topic"]}
+            predicted_status = "degraded"
+            confidence = confidence * 0.8
+            warnings.append("命中禁忌冲突，将按降级状态保存（置信度 ×0.8）")
+
     if not errors:
         rows = conn.execute(
             "SELECT id, dimension, topic, status, summary FROM entries"
@@ -386,6 +451,8 @@ def check_entry_edit(
         # 归一后的 canonical topic：写库必须用它，否则别名主题按原文落盘
         "topic": new_topic,
         "confidence": confidence,
+        "predicted_status": predicted_status,
+        "taboo_conflict": taboo_conflict,
     }
 
 
@@ -413,10 +480,16 @@ def apply_entry_edit(
         user_source=user_source, user_id=user_id, entry_id=entry_id,
         new_dimension=new_dimension, new_topic=new_topic,
         confidence=confidence, status=status, summary=summary, body=body,
-        degraded_reason=degraded_reason, max_body_chars=max_body_chars,
+        degraded_reason=degraded_reason, expected_version=expected_version,
+        max_body_chars=max_body_chars,
     )
     if not checked["ok"]:
-        return {**checked, "stale": False, "id": None, "updated_at": None}
+        return {
+            **checked,
+            "stale": "stale" in checked.get("codes", []),
+            "id": None,
+            "updated_at": None,
+        }
 
     row = _entry_row(
         conn, user_source=user_source, user_id=user_id,
@@ -440,6 +513,7 @@ def apply_entry_edit(
     new_topic = (checked.get("topic") or new_topic or "").strip()
     # check_entry_edit 已把敏感主题的置信度压到 cap，写库必须用归一值
     confidence = checked.get("confidence", confidence)
+    taboo_conflict = checked.get("taboo_conflict")
     now = utcnow()
     archived_at = row["archived_at"]
     if status == "archived":
@@ -471,14 +545,25 @@ def apply_entry_edit(
         # 目标键可能已有同形态同序号：主行先按目标 MAX+1 重排，兄弟行随后跟随
         variant_seq = writer._next_variant_seq(
             conn, user_source, user_id, new_dimension, new_topic, variant)
+    # 改键命中 taboo：与新建同规则降级为 conflict 变体；人工仍可保存到该主题
+    if taboo_conflict is not None and status != "archived":
+        status = "degraded"
+        variant = writer.VARIANT_CONFLICT
+        variant_seq = writer._next_variant_seq(
+            conn, user_source, user_id, new_dimension, new_topic, variant)
+        reason = "conflict_lost"
 
     # orphan_topic 的 topic_new 是观察区待确认主题：只改正文/摘要时不得静默清空（审查 #8）
     keep_topic_new = status == "orphan_topic" and new_topic == row["topic"]
+    conflict_with = (
+        [taboo_conflict["id"]] if taboo_conflict is not None else None
+    )
     current = conn.execute(
         "UPDATE entries SET dimension=?, topic=?, confidence=?,"
         " status=?, body=?, summary=?, degraded_reason=?, archived_at=?,"
         " superseded_by=?,"
         " topic_new=CASE WHEN ? THEN topic_new ELSE NULL END,"
+        " conflict_with=CASE WHEN ? THEN ? ELSE conflict_with END,"
         " variant=?, variant_seq=?, updated_at=?"
         " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
         (
@@ -486,6 +571,8 @@ def apply_entry_edit(
             body.strip(), summary.strip(), reason,
             archived_at, superseded_by,
             1 if keep_topic_new else 0,
+            1 if conflict_with is not None else 0,
+            conflict_marks.encode(conflict_with) if conflict_with is not None else None,
             variant, variant_seq, now,
             user_source, user_id, entry_id, expected_version,
         ),
@@ -495,6 +582,16 @@ def apply_entry_edit(
             "ok": False, "errors": ["条目已变化，请刷新后重试"], "warnings": [],
             "conflicts": [], "stale": True, "id": None, "updated_at": None,
         }
+
+    if taboo_conflict is not None:
+        # 反向登记：让 taboo 行也指向本条，保持冲突对双向可解析
+        taboo_row = conn.execute(
+            "SELECT id, conflict_with FROM entries"
+            " WHERE user_source=? AND user_id=? AND id=?",
+            (user_source, user_id, taboo_conflict["id"]),
+        ).fetchone()
+        if taboo_row is not None:
+            writer._append_conflict_mark(conn, taboo_row, entry_id)
 
     if row["status"] == "archived" and status != "archived":
         # 取消归档：其他行的 superseded_by 指向本行会让它们永远像"被取代"（审查 #12）
@@ -534,6 +631,8 @@ def apply_entry_edit(
         "id": entry_id,
         "dimension": new_dimension,
         "topic": new_topic,
+        "status": status,
+        "confidence": confidence,
         "updated_at": now,
     }
 

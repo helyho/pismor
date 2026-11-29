@@ -131,3 +131,65 @@ def test_safe_event_time_falls_back_when_missing_or_invalid():
     assert runner._safe_event_time("not-a-time", now) == expected
     # 无时区无法与服务器时间比较：不猜 UTC，一律回落
     assert runner._safe_event_time("2026-11-24T10:00:00", now) == expected
+
+
+def _seed_source_entry(conn, status):
+    conn.execute(
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
+        "body,summary,created_at,updated_at,last_reinforced_at)"
+        " VALUES ('webchat','u1','preference','style','preference_style',0.9,?,"
+        "'b','s',?,?,?)",
+        (status, NOW, NOW, NOW),
+    )
+    conn.execute(
+        "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
+        " VALUES ('preference_style','webchat','u1','conversation','e1','原话','explicit')",
+    )
+    conn.commit()
+
+
+def test_replay_skips_when_live_entry_exists(conn, settings, taxonomy, monkeypatch):
+    """同一 event_id 已产出 active 条目：重放直接跳过，不重复 trace/强化。"""
+    _seed_source_entry(conn, "active")
+
+    def boom(*args, **kwargs):
+        raise AssertionError("extractor should not run on replay")
+
+    monkeypatch.setattr(runner.extractor, "extract", boom)
+    runner._run(conn, settings, event(), taxonomy, llm=object(), embedder=None)
+
+    assert conn.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 1
+    assert conn.execute("SELECT COUNT(*) c FROM sources").fetchone()["c"] == 1
+
+
+def test_replay_continues_when_only_pending_exists(conn, settings, taxonomy, monkeypatch):
+    """只有 pending_review 产物时自动档尚未应用，重放应继续而不是跳过。"""
+    _seed_source_entry(conn, "pending_review")
+    calls = []
+
+    def fake_extract(*args, **kwargs):
+        calls.append(1)
+        return []
+
+    monkeypatch.setattr(runner.extractor, "extract", fake_extract)
+    runner._run(conn, settings, event(), taxonomy, llm=object(), embedder=None)
+
+    assert calls == [1]
+
+
+def test_replay_does_not_skip_with_explicit_origin_ref(conn, settings, taxonomy, monkeypatch):
+    """显式 origin_ref（文档 ID）可能被多个事件复用，不能拿来判重放。"""
+    _seed_source_entry(conn, "active")
+    calls = []
+
+    def fake_extract(*args, **kwargs):
+        calls.append(1)
+        return []
+
+    monkeypatch.setattr(runner.extractor, "extract", fake_extract)
+    ev = event()
+    ev["origin_ref"] = "doc_1"
+    ev["force_extract"] = True
+    runner._run(conn, settings, ev, taxonomy, llm=object(), embedder=None)
+
+    assert calls == [1]

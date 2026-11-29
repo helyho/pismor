@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import {
   ChatDotRound,
   Collection,
+  Document,
   Odometer,
   Setting,
   Tools,
@@ -34,6 +35,7 @@ const navGroups = [
     label: '系统',
     items: [
       { path: '/config', label: '配置', icon: Setting, capability: 'settings.read' },
+      { path: '/logs', label: '日志', icon: Document, capability: 'system.read' },
       { path: '/system', label: '系统', icon: Tools, capability: 'system.read' },
     ],
   },
@@ -44,7 +46,8 @@ const pageDescriptions: Record<string, string> = {
   '/review': '集中处理待复核记忆，支持键盘连续操作',
   '/users': '按来源与用户 ID 查找记忆',
   '/entries': '跨用户检索、筛选与编辑记忆',
-  '/system': '健康检查、日批记录与后台操作审计',
+  '/system': '健康检查与日批记录',
+  '/logs': '管理操作日志（best-effort，允许缺失）',
   '/config': '运行参数与维度词表配置',
 }
 

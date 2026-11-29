@@ -182,6 +182,8 @@ bash scripts/build_web.sh
 - 复核队列与 confirm / remove / fix 决策
 - 合并任务处理
 - 配置中心：在线编辑配置与词表，支持校验、备份与恢复
+- 操作日志：按动作/操作者/对象/时间筛选，分页查看，详情可展开（best-effort，允许缺失）
+  保留天数由 `admin.audit_keep_days` 控制（0 = 永久保留，默认）。
 
 配置与词表保存后对新请求即时生效；LLM / embedding 连接类字段变更需重启。
 

@@ -83,3 +83,49 @@ def test_events_seen_stores_normalized_keys(tmp_path):
     with closing(get_conn(db_path)) as conn:
         row = conn.execute("SELECT source FROM events_seen").fetchone()
     assert row["source"] == "webchat"
+
+
+def test_event_id_is_trimmed_for_dedup(tmp_path):
+    client, db_path = _make(tmp_path)
+
+    first = client.post("/events", json=_conv(event_id=" e1 "))
+    assert first.status_code == 202
+    second = client.post("/events", json=_conv(event_id="e1"))
+    assert second.status_code == 200
+    assert second.json() == {"deduplicated": True}
+    with closing(get_conn(db_path)) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM events_seen").fetchone()["n"] == 1
+
+
+def test_session_id_cannot_be_empty(tmp_path):
+    client, _ = _make(tmp_path)
+    payload = _conv()
+    payload["session_id"] = ""
+    assert client.post("/events", json=payload).status_code == 422
+
+
+def test_blank_text_content_rejected(tmp_path):
+    client, _ = _make(tmp_path)
+    payload = {
+        "source": "webchat", "user_ref": "u1", "event_type": "text",
+        "ts": NOW, "content": "   ",
+    }
+    assert client.post("/events", json=payload).status_code == 422
+
+
+def test_canonical_hash_ignores_unconsumed_fields():
+    from pismor.core.schemas import canonical_hash
+
+    conversation = {
+        "source": "s", "user_ref": "u", "ts": NOW, "event_type": "conversation",
+        "messages": [{"role": "user", "text": "x"}],
+    }
+    assert canonical_hash(conversation) == canonical_hash(
+        {**conversation, "content": "huge unused"})
+
+    text = {
+        "source": "s", "user_ref": "u", "ts": NOW, "event_type": "text",
+        "content": "x",
+    }
+    assert canonical_hash(text) == canonical_hash({**text, "messages": []})

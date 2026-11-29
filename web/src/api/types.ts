@@ -180,6 +180,9 @@ export interface EntryEditCheck {
   codes?: string[]
   warnings: string[]
   conflicts: EntryEditConflict[]
+  topic?: string | null
+  confidence?: number | null
+  predicted_status?: string | null
 }
 
 export interface EntryEditResult {
@@ -529,4 +532,17 @@ export interface AdminAudit {
   target: string
   ts: string
   detail: string | null
+}
+
+
+export interface AdminAuditList {
+  items: AdminAudit[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface AdminAuditFacets {
+  actions: string[]
+  actors: string[]
 }

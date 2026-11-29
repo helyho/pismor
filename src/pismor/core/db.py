@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS sources (
   quote TEXT NOT NULL, kind TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sources_entry ON sources(user_source, user_id, entry_id);
+CREATE INDEX IF NOT EXISTS idx_sources_origin ON sources(user_source, user_id, origin_ref);
 CREATE INDEX IF NOT EXISTS idx_entries_status_updated ON entries(status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_entries_lookup
   ON entries(user_source, user_id, dimension, topic, variant);

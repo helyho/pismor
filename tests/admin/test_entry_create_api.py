@@ -694,3 +694,18 @@ def test_validate_create_warns_when_llm_raises_with_neighbors(tmp_path):
     body = res.json()
     assert body["predicted_status"] is None
     assert any("提交将被拒绝" in w for w in body["warnings"])
+
+
+def test_validate_create_predicts_degraded_on_same_topic_taboo(tmp_path):
+    """同主题存活 taboo 会让新建落 conflict 变体；预检必须提前预示（C1）。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, dimension="taboo", topic="tool", status="active")
+
+    res = client.post("/admin/api/entries/validate-create", json=_create_payload(
+        dimension="preference", topic="tool"))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True
+    assert body["predicted_status"] == "degraded"
+    assert any("禁忌" in w for w in body["warnings"])

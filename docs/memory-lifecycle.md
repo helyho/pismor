@@ -33,7 +33,7 @@
 | `events_seen` | 入站幂等 | `(source, event_id)` 主键 |
 | `tombstones` | 删除权 | 用户级永久标记；`purged_at` 表示已彻底清除 |
 | `merge_tasks` | taboo 超载归并任务 | 部分唯一索引：每用户最多一条 `open` |
-| `admin_audit` | 管理端操作审计 | 只追加 |
+| `admin_audit` | 管理端操作日志（best-effort） | 只追加；允许缺失，不参与业务成败；`admin.audit_keep_days` 控制日批清理（0=永久） |
 | `job_runs` | 日批运行记录 | `stats_json`、`error` |
 | `mem_fts` | FTS5 词面召回 | `terms = fts_terms(summary)`，`rowid = entries.rowid` |
 
@@ -159,6 +159,7 @@ POST /events
 1. tombstone 用户直接 `410 {"detail": "memory deleted"}`，不建事件。
 2. 入站结构经 pydantic 校验；`text.content` 上限 `intake.max_content_chars`。
 3. `force_extract` 只认严格 `True`；`event_id` 缺失时由 `resolve_event_id` 生成并回写。
+   重放时会检查该 `event_id` 是否已产出 `active`/`degraded` 条目；已产出则跳过，避免重复轨迹。
 4. 先 `INSERT events_seen(source, event_id, ts)`；唯一冲突或影响行数为 0 → 回滚并返回“重复”，HTTP 200 `{deduplicated: true}`。
 5. 成功提交后投递后台任务并立即返回 202；后台失败会撤销 `events_seen`，允许同一事件重放。
 
@@ -601,12 +602,15 @@ AND julianday(updated_at) < julianday(now) - 180
 
 管理端写操作的拒绝路径也留痕：`POST /admin/api/entries` 命中同键已有 normal 行时写 `entry.create.rejected`、`reason='entry_exists'`；命中 tombstone 写 `reason='user_deleted'`；LLM 不可用写 `reason='llm_unavailable'`。`target` 取归一后的 `dimension_topic` 展示键，与成功路径的条目 id 区分。
 
+审计是 best-effort：成功路径与拒绝路径的审计都通过独立连接写入，失败只记 WARNING，不改变接口状态码；`admin_audit` 允许缺失。删除的 `deleted_ids` 在审计写失败时会出现在应用日志中。
+
 ### 12.3 管理端
 
 - 当前没有真实认证，`LOCAL_ADMIN` 拥有全部 12 项 capability。
 - 配置热更新：下一请求 / 下一轮日批生效；`db_path`、`taxonomy_path`、`embedding.dimensions` 只读。未知配置路径只进 warnings（提示「已忽略」），不计入 `changes`/`applied`。
 - 词表校验：维度/主题/priority 唯一；`disabled_topics` 必须属于 topics；topic_overrides 的 key 必须存在；回归样例 quote 非空。
 - 条目接口：`GET /admin/api/entries`（列表，另有 `/facets`、`/detail`）、`PATCH /admin/api/entries`（预检 `/validate-edit`）、`POST /admin/api/entries`（预检 `/validate-create`，词表 `GET /entries/topics`）、`GET /entries/delete-preview` + `DELETE /entries`（条目级删除）。
+- 操作日志：`GET /admin/api/system/audit`（`limit`/`offset`/`actor`/`action`/`target`/`since`/`until`，返回 `{items,total,limit,offset}`）、`GET /admin/api/system/audit/facets`；管理后台页面 `/admin/logs`。
 - 手工创建/编辑：`user_source`/`user_id`/`dimension`/`topic` 先做首尾空白归一，再查重与落库；topic 会按别名归一为词表 canonical 值；正文上限取 `max(200, pipeline.max_body_chars)`。
 - priority 只影响召回排序；taboo 仍硬钉第一。
 

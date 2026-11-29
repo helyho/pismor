@@ -10,6 +10,7 @@ from pathlib import Path
 
 import uvicorn
 
+from pismor.admin.audit import purge_admin_audit
 from pismor.pipeline.aggregator import run_daily
 from pismor.serving.api import create_app
 from pismor.core import tokenizer
@@ -55,6 +56,8 @@ def daily_once(conn, settings, taxonomy, llm, now, backup_dir, *,
         violations = run_audit(conn, taxonomy, inferred_cap=settings.gate.inferred_cap)
         stats["audit_violations"] = len(violations)
         stats["flagged"] = flag_violations(conn, violations, now)
+        stats["admin_audit_purged"] = purge_admin_audit(
+            conn, settings.admin.audit_keep_days)
         backup(conn, backup_dir, keep=settings.backup.keep)
     except Exception as exc:
         _job_finish(conn, job_id, ok=False, error=f"{type(exc).__name__}: {exc}")

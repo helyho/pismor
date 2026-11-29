@@ -153,6 +153,12 @@ class ServeSettings:
 
 
 @dataclass(frozen=True)
+class AdminSettings:
+    # 管理操作日志保留天数；0 = 永久保留（默认）
+    audit_keep_days: int = field(default=0, metadata=_rule(lo=0, integer=True))
+
+
+@dataclass(frozen=True)
 class Settings:
     db_path: Path = field(metadata=_rule(readonly=True, path=True, restart=True))
     taxonomy_path: Path = field(metadata=_rule(readonly=True, path=True, restart=True))
@@ -169,6 +175,7 @@ class Settings:
     intake: IntakeSettings = field(default_factory=IntakeSettings, metadata=_rule())
     backup: BackupSettings = field(default_factory=BackupSettings, metadata=_rule())
     serve: ServeSettings = field(default_factory=ServeSettings, metadata=_rule())
+    admin: AdminSettings = field(default_factory=AdminSettings, metadata=_rule())
     # 管理后台读写 settings.yaml 的路径；直接构造时可为空
     config_path: Path | None = None
 

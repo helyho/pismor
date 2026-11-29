@@ -1,7 +1,6 @@
 """跨用户条目检索与编辑。"""
 import hashlib
 import logging
-import sqlite3
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -10,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from pismor.admin.audit import record_admin_audit
+from pismor.admin.audit import record_admin_audit_safe
 from pismor.admin.deps import get_settings, get_taxonomy, require
 from pismor.admin.entry_service import (
     EntryExistsError,
@@ -22,6 +21,8 @@ from pismor.admin.entry_service import (
     check_safety,
     create_entry,
     find_near_taboo,
+    find_same_topic_taboo,
+    resolve_keys,
 )
 from pismor.admin.queries.entries import get_entry_facets, list_entries
 from pismor.admin.queries.review import get_entry_detail
@@ -122,11 +123,12 @@ def validate_edit(
     settings = get_settings(request)
     taxonomy = get_taxonomy(request)
     with closing(get_conn(settings.db_path)) as conn:
+        user_source, user_id = resolve_keys(conn, payload.user_source, payload.user_id)
         return check_entry_edit(
             conn,
             taxonomy,
-            user_source=payload.user_source,
-            user_id=payload.user_id,
+            user_source=user_source,
+            user_id=user_id,
             entry_id=payload.entry_id,
             new_dimension=payload.new_dimension,
             new_topic=payload.new_topic,
@@ -135,6 +137,7 @@ def validate_edit(
             summary=payload.summary,
             body=payload.body,
             degraded_reason=payload.degraded_reason,
+            expected_version=payload.expected_version,
             max_body_chars=settings.pipeline.max_body_chars,
         )
 
@@ -149,10 +152,13 @@ def edit_entry(
     taxonomy = get_taxonomy(request)
     embedder = getattr(request.app.state, "embedder", None)
     with closing(get_conn(settings.db_path)) as conn:
+        # 先解析定位键：原值优先、strip 兜底，兼容两种存量键
+        user_source, user_id = resolve_keys(conn, payload.user_source, payload.user_id)
         # 向量在写事务外预计算（writer 的既有原则：网络 IO 不持有 WAL 写锁）
         current = conn.execute(
-            "SELECT summary, body FROM entries WHERE user_source=? AND user_id=? AND id=?",
-            (payload.user_source, payload.user_id, payload.entry_id),
+            "SELECT summary, body, dimension, topic, status, confidence, degraded_reason"
+            " FROM entries WHERE user_source=? AND user_id=? AND id=?",
+            (user_source, user_id, payload.entry_id),
         ).fetchone()
         body_changed = current is not None and payload.body.strip() != current["body"]
         vector = writer.compute_vector(embedder, payload.body) if body_changed else None
@@ -160,8 +166,8 @@ def edit_entry(
             result = apply_entry_edit(
                 conn,
                 taxonomy,
-                user_source=payload.user_source,
-                user_id=payload.user_id,
+                user_source=user_source,
+                user_id=user_id,
                 entry_id=payload.entry_id,
                 expected_version=payload.expected_version,
                 new_dimension=payload.new_dimension,
@@ -175,46 +181,57 @@ def edit_entry(
                 vector_requested=embedder is not None,
                 max_body_chars=settings.pipeline.max_body_chars,
             )
-            if not result["ok"]:
-                status_code = 409 if result.get("stale") or result.get("conflicts") else 422
-                raise HTTPException(
-                    status_code=status_code,
-                    detail={
-                        "errors": result["errors"],
-                        "codes": result.get("codes", []),
-                        "warnings": result["warnings"],
-                        "conflicts": result["conflicts"],
-                    },
-                )
-            record_admin_audit(
-                conn,
-                principal,
-                "entry.edit",
-                display_key(result["dimension"], result["topic"]),
-                {
-                    "old_id": payload.entry_id,
-                    "new_id": result["id"],
-                    "status": payload.status,
-                    "dimension": payload.new_dimension,
-                    "topic": payload.new_topic,
-                    # 审计必须能回答"改了什么"：只记 key/status 无法追溯正文（审查 #10）
-                    "changed_fields": _changed_fields(current, payload),
-                    "before": {
-                        "summary": current["summary"] if current is not None else None,
-                        "body_sha256": _sha256(current["body"]) if current is not None else None,
-                    },
-                    "after": {
-                        "summary": payload.summary.strip(),
-                        "body_sha256": _sha256(payload.body.strip()),
-                    },
-                },
-            )
-            return {
-                "ok": True,
-                "id": result["id"],
-                "updated_at": result["updated_at"],
+    if not result["ok"]:
+        status_code = 409 if result.get("stale") or result.get("conflicts") else 422
+        raise HTTPException(
+            status_code=status_code,
+            detail={
+                "errors": result["errors"],
+                "codes": result.get("codes", []),
                 "warnings": result["warnings"],
-            }
+                "conflicts": result["conflicts"],
+            },
+        )
+    # 审计是 best-effort：业务已提交，日志失败不影响本次编辑
+    record_admin_audit_safe(
+        settings.db_path,
+        principal,
+        "entry.edit",
+        display_key(result["dimension"], result["topic"]),
+        {
+            "old_id": payload.entry_id,
+            "new_id": result["id"],
+            "status": result.get("status", payload.status),
+            "dimension": payload.new_dimension,
+            "topic": payload.new_topic,
+            # 审计必须能回答"改了什么"：只记 key/status 无法追溯正文（审查 #10）
+            "changed_fields": _changed_fields(current, payload),
+            "before": {
+                "summary": current["summary"] if current is not None else None,
+                "body_sha256": _sha256(current["body"]) if current is not None else None,
+                "dimension": current["dimension"] if current is not None else None,
+                "topic": current["topic"] if current is not None else None,
+                "status": current["status"] if current is not None else None,
+                "confidence": current["confidence"] if current is not None else None,
+                "degraded_reason": current["degraded_reason"] if current is not None else None,
+            },
+            "after": {
+                "summary": payload.summary.strip(),
+                "body_sha256": _sha256(payload.body.strip()),
+                "dimension": result["dimension"],
+                "topic": result["topic"],
+                "status": result.get("status", payload.status),
+                "confidence": result.get("confidence"),
+                "degraded_reason": payload.degraded_reason,
+            },
+        },
+    )
+    return {
+        "ok": True,
+        "id": result["id"],
+        "updated_at": result["updated_at"],
+        "warnings": result["warnings"],
+    }
 
 
 def _sha256(text: str | None) -> str | None:
@@ -229,29 +246,34 @@ def _changed_fields(current, payload: EntryEditIn) -> list[str]:
         changed.append("summary")
     if (current["body"] or "") != payload.body.strip():
         changed.append("body")
+    if current["dimension"] != payload.new_dimension.strip():
+        changed.append("dimension")
+    if current["topic"] != payload.new_topic.strip():
+        changed.append("topic")
+    if current["status"] != payload.status:
+        changed.append("status")
+    if current["confidence"] != payload.confidence:
+        changed.append("confidence")
+    if (current["degraded_reason"] or "") != (payload.degraded_reason or "").strip():
+        changed.append("degraded_reason")
     return changed
 
 
-def _audit_rejected(conn, principal, payload, reason: str, target: str) -> None:
-    """拒绝创建留痕：条目未写，audit 失败只记日志（不拖垮 4xx 响应）。"""
-    try:
-        record_admin_audit(
-            conn,
-            principal,
-            "entry.create.rejected",
-            target,
-            {
-                "user_source": payload.user_source,
-                "user_id": payload.user_id,
-                "dimension": payload.dimension,
-                "topic": payload.topic,
-                "reason": reason,
-            },
-        )
-        conn.commit()
-    except sqlite3.Error:
-        conn.rollback()
-        logger.warning("admin audit (entry.create.rejected) failed; reason=%s", reason)
+def _audit_rejected(db_path, principal, payload, reason: str, target: str) -> None:
+    """拒绝创建留痕：条目未写；审计 best-effort，失败只记日志。"""
+    record_admin_audit_safe(
+        db_path,
+        principal,
+        "entry.create.rejected",
+        target,
+        {
+            "user_source": payload.user_source,
+            "user_id": payload.user_id,
+            "dimension": payload.dimension,
+            "topic": payload.topic,
+            "reason": reason,
+        },
+    )
 
 
 def _field_errors(errors) -> list[dict]:
@@ -269,11 +291,12 @@ def validate_create(
     taxonomy = get_taxonomy(request)
     llm = getattr(request.app.state, "llm", None)
     with closing(get_conn(settings.db_path)) as conn:
+        user_source, user_id = resolve_keys(conn, payload.user_source, payload.user_id)
         checked = check_entry_create(
             conn,
             taxonomy,
-            user_source=payload.user_source,
-            user_id=payload.user_id,
+            user_source=user_source,
+            user_id=user_id,
             dimension=payload.dimension,
             topic=payload.topic,
             summary=payload.summary,
@@ -291,13 +314,19 @@ def validate_create(
         confidence = min(payload.confidence, cap)
         predicted_status = None
         if checked.ok and not checked.conflicts:
-            # 冲突决策链与 create_entry 同源：near-taboo 恒胜，其次语义互斥
-            if find_near_taboo(
-                    conn, payload.user_source, payload.user_id,
+            # 冲突决策链与 create_entry 同源：同主题 taboo 恒胜，其次近似 taboo，
+            # 最后才做语义互斥（与 writer._add 的 _find_taboo 同口径）
+            if find_same_topic_taboo(
+                    conn, user_source, user_id,
+                    payload.dimension, checked.normalized_topic):
+                predicted_status = "degraded"
+                warnings.append("该主题已有禁忌条目，提交后会以冲突降级状态保存")
+            elif find_near_taboo(
+                    conn, user_source, user_id,
                     payload.dimension, checked.normalized_topic):
                 predicted_status = "degraded"
             elif neighbor_candidates(
-                    conn, payload.user_source, payload.user_id, payload.dimension):
+                    conn, user_source, user_id, payload.dimension):
                 if llm is None:
                     warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")
                 else:
@@ -312,7 +341,7 @@ def validate_create(
                         # 与 create_entry 同口径：strict=True 才会把 LLM 异常转成
                         # LlmUnavailable，避免预检显示通过、提交却 503（审查 #5）
                         hit = neighbor_conflict(
-                            conn, payload.user_source, payload.user_id, candidate, llm,
+                            conn, user_source, user_id, candidate, llm,
                             strict=True)
                     except LlmUnavailable:
                         hit = None
@@ -369,14 +398,14 @@ def create_entry_endpoint(
             reason = ("write_rejected"
                       if exc.errors and exc.errors[0].code == "write_rejected"
                       else "safety_rejected")
-            _audit_rejected(conn, principal, payload, reason,
+            _audit_rejected(settings.db_path, principal, payload, reason,
                             display_key(payload.dimension, payload.topic))
             raise HTTPException(
                 status_code=422,
                 detail={"errors": _field_errors(exc.errors)},
             ) from exc
         except LlmUnavailable:
-            _audit_rejected(conn, principal, payload, "llm_unavailable",
+            _audit_rejected(settings.db_path, principal, payload, "llm_unavailable",
                             display_key(payload.dimension, payload.topic))
             return JSONResponse(status_code=503, content={
                 "ok": False,
@@ -384,7 +413,7 @@ def create_entry_endpoint(
                 "message": "语义互斥检查服务暂时不可用，记忆未保存，请稍后重试",
             })
         except EntryExistsError as exc:
-            _audit_rejected(conn, principal, payload, "entry_exists",
+            _audit_rejected(settings.db_path, principal, payload, "entry_exists",
                             display_key(payload.dimension.strip(),
                                         payload.topic.strip()))
             raise HTTPException(
@@ -392,7 +421,7 @@ def create_entry_endpoint(
                 detail={"errors": [exc.message], "existing": exc.existing},
             ) from exc
         except UserDeletedError as exc:
-            _audit_rejected(conn, principal, payload, "user_deleted",
+            _audit_rejected(settings.db_path, principal, payload, "user_deleted",
                             display_key(payload.dimension.strip(),
                                         payload.topic.strip()))
             raise HTTPException(
@@ -407,28 +436,23 @@ def create_entry_endpoint(
                     "warnings": result["warnings"],
                 },
             )
-        # 审计在 apply_actions 自身事务之后：留痕失败只记日志，不回滚记忆
-        try:
-            record_admin_audit(
-                conn,
-                principal,
-                "entry.create",
-                display_key(result["dimension"], result["topic"]),
-                {
-                    "user_source": payload.user_source,
-                    "user_id": payload.user_id,
-                    "dimension": result["dimension"],
-                    "topic": result["topic"],
-                    "status": result["status"],
-                    "confidence": result["confidence"],
-                    "origin_type": "admin_manual",
-                    "origin_ref": origin_ref,
-                },
-            )
-            conn.commit()
-        except sqlite3.Error:
-            conn.rollback()
-            logger.warning("admin audit (entry.create) failed; id=%s", result["id"])
+        # 审计是 best-effort：apply_actions 已提交，日志失败不影响记忆
+        record_admin_audit_safe(
+            settings.db_path,
+            principal,
+            "entry.create",
+            display_key(result["dimension"], result["topic"]),
+            {
+                "user_source": payload.user_source,
+                "user_id": payload.user_id,
+                "dimension": result["dimension"],
+                "topic": result["topic"],
+                "status": result["status"],
+                "confidence": result["confidence"],
+                "origin_type": "admin_manual",
+                "origin_ref": origin_ref,
+            },
+        )
         return result
 
 

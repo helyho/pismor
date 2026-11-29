@@ -4,7 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from pismor.admin.audit import record_admin_audit
+from pismor.admin.audit import record_admin_audit_safe
 from pismor.admin.deps import Principal, require, get_settings, get_taxonomy
 from pismor.admin.queries.users import get_user_detail, list_tombstones, list_users
 from pismor.admin.schemas import (
@@ -114,10 +114,10 @@ def delete_user(
                 conn, user_source=user_source, user_id=user_id,
                 requested_by=principal.subject,
             )
-            record_admin_audit(
-                conn, principal, "memory.delete", f"{user_source}/{user_id}",
-                {"requested_by": principal.subject, "mode": "soft"},
-            )
+    record_admin_audit_safe(
+        settings.db_path, principal, "memory.delete", f"{user_source}/{user_id}",
+        {"requested_by": principal.subject, "mode": "soft"},
+    )
     return {"deleted": True, "mode": "soft"}
 
 
@@ -136,9 +136,9 @@ def restore_user(
                 raise HTTPException(status_code=404, detail="delete record not found")
             if result == "purged":
                 raise HTTPException(status_code=409, detail="memory already purged")
-            record_admin_audit(
-                conn, principal, "memory.restore", f"{user_source}/{user_id}", {},
-            )
+    record_admin_audit_safe(
+        settings.db_path, principal, "memory.restore", f"{user_source}/{user_id}", {},
+    )
     return {"restored": True}
 
 
@@ -156,7 +156,7 @@ def purge_user(
                 conn, user_source=user_source, user_id=user_id,
                 requested_by=principal.subject,
             )
-            record_admin_audit(
-                conn, principal, "memory.purge", f"{user_source}/{user_id}", {},
-            )
+    record_admin_audit_safe(
+        settings.db_path, principal, "memory.purge", f"{user_source}/{user_id}", {},
+    )
     return {"purged": True}

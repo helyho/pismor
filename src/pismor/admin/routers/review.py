@@ -5,8 +5,8 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from pismor.admin.audit import record_admin_audit
-from pismor.admin.deps import Principal, require, get_settings, get_taxonomy
+from pismor.admin.audit import record_admin_audit_safe
+from pismor.admin.deps import require, get_settings, get_taxonomy
 from pismor.admin.queries.review import get_entry_detail, get_facets, list_queue
 from pismor.admin.schemas import (
     ReviewDecisionIn,
@@ -85,29 +85,30 @@ def entry_detail(
 def decide(
     payload: ReviewDecisionIn,
     request: Request,
-    principal: Principal = Depends(require("review.decide")),
+    principal=Depends(require("review.decide")),
 ):
     settings = get_settings(request)
     embedder = getattr(request.app.state, "embedder", None)
     store = getattr(request.app.state, "taxonomy_store", None)
-
-    def audit(conn, result):
-        record_admin_audit(
-            conn, principal, "review.decision",
-            f"{payload.user_source}/{payload.user_id}/{payload.entry_id}",
-            {
-                "decision": payload.decision,
-                "entry_version": payload.entry_version,
-                "noop": result["noop"],
-            },
-        )
 
     runtime = ReviewRuntime.from_settings(
         settings,
         taxonomy=get_taxonomy(request),
         embedder=embedder,
         taxonomy_store=store,
-        in_txn=audit,
     )
     with closing(get_conn(settings.db_path)) as conn:
-        return execute_decision(conn, DecisionRequest(**payload.model_dump()), runtime)
+        result = execute_decision(conn, DecisionRequest(**payload.model_dump()), runtime)
+    # 审计是 best-effort：判定已提交，日志失败不影响结果
+    record_admin_audit_safe(
+        settings.db_path,
+        principal,
+        "review.decision",
+        f"{payload.user_source}/{payload.user_id}/{payload.entry_id}",
+        {
+            "decision": payload.decision,
+            "entry_version": payload.entry_version,
+            "noop": result.get("noop"),
+        },
+    )
+    return result

@@ -115,6 +115,20 @@ def _run(conn, settings: Settings, event, taxonomy, llm, embedder) -> None:
     ev = normalize(event)
     origin_type = ev.event_type
     origin_ref = event.get("origin_ref") or event.get("event_id") or canonical_hash(event)
+    # 重放幂等：同一事件已产出存活条目时跳过，避免重复 trace/强化。
+    # 只在 origin_ref 回落到 event_id 时检查：显式 origin_ref（如文档 ID）可能
+    # 被多个事件复用，按它判断会误跳过。
+    # 只看 active/degraded：只有 pending_review 说明自动档还没应用，重放应继续。
+    if event.get("event_id") and origin_ref == event["event_id"]:
+        already = conn.execute(
+            "SELECT 1 FROM sources s JOIN entries e ON e.id = s.entry_id"
+            " WHERE s.user_source=? AND s.user_id=? AND s.origin_ref=?"
+            " AND e.status IN ('active','degraded') LIMIT 1",
+            (us, uid, origin_ref),
+        ).fetchone()
+        if already is not None:
+            logger.info("event %s already applied; skip replay", event.get("event_id"))
+            return
     known_ids = [display_key(r["dimension"], r["topic"], r["variant"], r["variant_seq"])
                  for r in conn.execute(
                      "SELECT DISTINCT dimension, topic, variant, variant_seq FROM entries"

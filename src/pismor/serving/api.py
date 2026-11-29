@@ -233,7 +233,7 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
     def delete_memory_entry(source: str, native_id: str, entry_id: str, request: Request):
         from fastapi import Response
 
-        from pismor.admin.audit import record_actor_audit
+        from pismor.admin.audit import record_actor_audit_safe
         from pismor.core.keys import display_key
         from pismor.serving.purge import purge_entry
 
@@ -258,18 +258,19 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
                     cascade_conflicts=True,
                     taboo_merge_threshold=s.assembler.taboo_merge_threshold,
                 )
-                record_actor_audit(
-                    conn,
-                    requested_by,
-                    "entry.delete.public",
-                    display_key(target["dimension"], target["topic"]),
-                    {
-                        "user_source": source,
-                        "user_id": native_id,
-                        "entry_id": entry_id,
-                        "deleted_ids": deleted,
-                    },
-                )
+        # 审计是 best-effort：删除已提交，日志失败不影响结果
+        record_actor_audit_safe(
+            s.db_path,
+            requested_by,
+            "entry.delete.public",
+            display_key(target["dimension"], target["topic"]),
+            {
+                "user_source": source,
+                "user_id": native_id,
+                "entry_id": entry_id,
+                "deleted_ids": deleted,
+            },
+        )
         return {"deleted": deleted}
 
     @app.get("/healthz")

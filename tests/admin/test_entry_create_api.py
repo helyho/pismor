@@ -673,3 +673,24 @@ def test_concurrent_same_key_yields_one_201_and_one_409(tmp_path):
 
     with closing(get_conn(db_path)) as conn:
         assert _count(conn, "entries") == 1
+
+
+class BoomLLM:
+    def chat_json(self, system, user, schema):
+        raise RuntimeError("llm down")
+
+
+def test_validate_create_warns_when_llm_raises_with_neighbors(tmp_path):
+    """预检与创建同口径：LLM 异常必须转成"提交将被拒绝"，不能静默显示通过（审查 #5）。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, dimension="preference", topic="verbosity", status="active")
+    app.state.llm = BoomLLM()
+
+    res = client.post("/admin/api/entries/validate-create", json=_create_payload(
+        dimension="taboo", topic="action", quote="别再总结我的发言"))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["predicted_status"] is None
+    assert any("提交将被拒绝" in w for w in body["warnings"])

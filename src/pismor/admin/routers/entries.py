@@ -309,8 +309,11 @@ def validate_create(
                         "quote": payload.quote,
                     }
                     try:
+                        # 与 create_entry 同口径：strict=True 才会把 LLM 异常转成
+                        # LlmUnavailable，避免预检显示通过、提交却 503（审查 #5）
                         hit = neighbor_conflict(
-                            conn, payload.user_source, payload.user_id, candidate, llm)
+                            conn, payload.user_source, payload.user_id, candidate, llm,
+                            strict=True)
                     except LlmUnavailable:
                         hit = None
                         warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")

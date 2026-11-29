@@ -342,6 +342,7 @@ curl -s -X DELETE http://127.0.0.1:8300/memory/chat_prod/u_10086 \
 - API 前缀：`/admin/api`，包含复核、条目、用户、词表、配置、系统状态/任务/审计。
 - 条目接口：`GET /admin/api/entries`（列表，另有 `/facets`、`/detail`）、`PATCH /admin/api/entries`（编辑，预检 `/validate-edit`）、`POST /admin/api/entries`（手工创建，预检 `/validate-create`，词表 `GET /entries/topics`）；条目级删除为 `GET /entries/delete-preview` 预览 + `DELETE /entries` 执行。
 - 手工创建/编辑会先对 `user_source`/`user_id`/`dimension`/`topic` 做首尾空白归一，再查重与落库；正文上限取 `pipeline.max_body_chars`（不低于 200）。
+- 编辑与创建共用同一套安全规则：`instruction_detected`、`sensitive_detail`、taboo 维度按最近一条来源引文判定的 `quote_not_negated`，以及敏感主题置信上限；命中即 `422`，`detail.codes` 给出稳定错误码。
 - 删除预览与执行在同一事务内：期间级联集合（同键 conflict 副本）变化时返回 `409`，提示「条目已变化，请重新预览」。
 - 预览返回 `impacts`（条目/来源/复核记录/向量/待澄清的全量删除计数）与 `recall_unlocked`（删除 conflict 副本后会解除冲突锁定、立即进入召回的条目），界面需显著展示；已删除用户的预览带 `user_deleted=true`。
 - 删除已删除用户的残留默认 `410`；需 `force=true` 且具备 `memory.purge_tombstoned` 权限（见 §6.3）。

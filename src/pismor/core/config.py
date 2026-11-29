@@ -137,7 +137,8 @@ class IntakeSettings:
 @dataclass(frozen=True)
 class BackupSettings:
     # 快照滚动保留份数
-    keep: int = field(default=30, metadata=_rule(lo=0, integer=True))
+    # 向量表按用户分区后仍随存量增长：30 份全量快照成本过高，默认 7 份
+    keep: int = field(default=7, metadata=_rule(lo=0, integer=True))
     # 备份根目录：db/ 与 config/ 两个子目录
     root: Path = field(default=Path("./backups"), metadata=_rule(path=True))
 

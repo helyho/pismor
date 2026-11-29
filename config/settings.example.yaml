@@ -72,7 +72,7 @@ intake:
 
 backup:
   root: ./backups                 # 备份根：db/ 为 SQLite 快照，config/ 为配置历史
-  keep: 30                        # 快照滚动保留份数
+  keep: 7                         # 快照滚动保留份数
 
 serve:
   daily_interval_seconds: 86400   # 日批循环间隔

@@ -126,6 +126,17 @@ CREATE INDEX IF NOT EXISTS idx_job_runs_started ON job_runs(started_at);
 CREATE TABLE IF NOT EXISTS fts_meta (
   key TEXT PRIMARY KEY, value TEXT
 );
+-- 向量布局元数据：layout/dimensions/chunk_size。与 entries 的 user_version 解耦，
+-- 向量表重建只改这里，不动 SCHEMA_VERSION。
+CREATE TABLE IF NOT EXISTS vec_meta (
+  key TEXT PRIMARY KEY, value TEXT
+);
+-- 快照清理收敛记录：每份 backup-*.db 已清除的 (用户) 组合，重复执行不重复重写。
+CREATE TABLE IF NOT EXISTS snapshot_purge_log (
+  snapshot TEXT NOT NULL, user_source TEXT NOT NULL, user_id TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  PRIMARY KEY (snapshot, user_source, user_id)
+);
 -- BM25 词法影子索引：terms = fts_terms(summary) 预分词串，rowid = entries.rowid。
 -- token 均为空格分隔词（分词在 UDF 完成），unicode61 恰好按空白切分。
 CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(terms, tokenize='unicode61');
@@ -142,7 +153,50 @@ END;
 """
 
 
-def init_schema(conn: sqlite3.Connection, vec_dimensions: int | None) -> None:
+# vec0 每个分区默认按 1024 行预分配 chunk：用户条目数远小于此会造成 10 倍空间放大。
+# 128 适配「每用户 100~200 条」的典型分布，实测 1024 维约 5 KB/行。
+EMBEDDING_CHUNK_SIZE = 128
+
+
+def _ensure_embeddings(conn: sqlite3.Connection, dimensions: int, chunk_size: int) -> None:
+    """建表或校验向量表布局。
+
+    非分区旧表会静默退化成全库 KNN（召回被其他用户占满、延迟随存量线性增长），
+    所以这里硬拒绝并指向迁移脚本，而不是让服务带着慢查询跑起来。
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='embeddings'").fetchone()
+    if row is not None and "PARTITION KEY" not in (row["sql"] or ""):
+        raise RuntimeError(
+            "embeddings 是非分区旧布局（全库 KNN，召回随存量用户线性退化）。"
+            "请先执行：python scripts/migrate_vectors.py --db <db_path>")
+    if row is None:
+        conn.execute(
+            f"CREATE VIRTUAL TABLE embeddings USING vec0("
+            f"entry_id TEXT PRIMARY KEY, user_source TEXT PARTITION KEY,"
+            f" user_id TEXT PARTITION KEY, embedding float[{dimensions}],"
+            f" chunk_size={int(chunk_size)})")
+        conn.execute("INSERT OR REPLACE INTO vec_meta(key,value) VALUES('chunk_size',?)",
+                     (str(int(chunk_size)),))
+    meta = {r["key"]: r["value"] for r in conn.execute("SELECT key,value FROM vec_meta")}
+    recorded = meta.get("dimensions")
+    try:
+        recorded_dims = int(recorded) if recorded is not None else None
+    except (TypeError, ValueError):
+        raise RuntimeError(
+            f"vec_meta.dimensions 脏值 {recorded!r}：请删除 vec_meta 后重启，"
+            "或执行 scripts/migrate_vectors.py 重建向量表") from None
+    if recorded_dims is not None and recorded_dims != dimensions:
+        raise RuntimeError(
+            f"向量维度与库不一致（库 {recorded_dims} → 配置 {dimensions}）。"
+            "请执行 scripts/migrate_vectors.py 重建向量表")
+    conn.execute("INSERT OR REPLACE INTO vec_meta(key,value) VALUES('layout','partitioned')")
+    conn.execute("INSERT OR REPLACE INTO vec_meta(key,value) VALUES('dimensions',?)",
+                 (str(dimensions),))
+
+
+def init_schema(conn: sqlite3.Connection, vec_dimensions: int | None,
+                *, chunk_size: int = EMBEDDING_CHUNK_SIZE) -> None:
     # v1 库（无 variant 列）会被 CREATE TABLE IF NOT EXISTS 静默保留，
     # 随后所有写入都会错列；这里在动表之前硬拒绝，避免半迁移状态。
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -177,8 +231,5 @@ def init_schema(conn: sqlite3.Connection, vec_dimensions: int | None) -> None:
     if ne != nf:
         _fts.rebuild(conn)
     if vec_dimensions:
-        conn.execute(
-            f"CREATE VIRTUAL TABLE IF NOT EXISTS embeddings USING vec0("
-            f"entry_id TEXT PRIMARY KEY, user_source TEXT, user_id TEXT, embedding float[{vec_dimensions}])"
-        )
+        _ensure_embeddings(conn, vec_dimensions, chunk_size)
     conn.commit()

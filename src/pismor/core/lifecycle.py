@@ -64,6 +64,12 @@ def is_tombstoned(conn, user_source: str, user_id: str) -> bool:
     ).fetchone() is not None
 
 
+def purged_users(conn) -> list[tuple[str, str]]:
+    """已彻底删除的用户清单：副本清理（快照等）的唯一读取口。"""
+    return [(r["user_source"], r["user_id"]) for r in conn.execute(
+        "SELECT user_source, user_id FROM tombstones WHERE purged_at IS NOT NULL")]
+
+
 def alive_sql(alias: str = "entries") -> str:
     """排除已删除用户（soft delete 与 purge 都写 tombstones）。"""
     return (

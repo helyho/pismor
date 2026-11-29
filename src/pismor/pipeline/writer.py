@@ -44,7 +44,7 @@ _ENTRY_COLS = ("user_source,user_id,dimension,topic,id,variant,variant_seq,"
                "archived_at,last_seen_at")
 
 # 会写入向量行的 op（与 _add/_update/_conflict 的 append 点一一对应）
-_VECTOR_OPS = ("ADD", "UPDATE", "CONFLICT")
+_VECTOR_OPS = ("ADD", "UPDATE", "CONFLICT", "ORPHAN")
 
 # degraded → active 的复活门槛默认值（spec §6：新强化证据 conf ≥ 0.85）。
 # 只约束管线自动写入；管线按 settings.gate.auto_min 传入（与显式直通门槛联动），
@@ -85,33 +85,45 @@ def apply_actions(conn, user_source, user_id, actions, embedder, origin_type, or
     return applied
 
 
-def _precompute_vectors(conn, embedder, actions):
-    """事务外算向量：{正文: 向量}；批量一次，条数不符或失败时逐条重试以保留单条隔离。"""
+def embed_texts(conn, embedder, texts):
+    """事务外批量嵌入：{正文: 向量}；批量一次，条数不符或失败时逐条重试保留单条隔离。
+
+    供 apply_actions（ADD/UPDATE/CONFLICT/ORPHAN）与 runner._write_pending 共用：
+    任何会落 entries 的候选都先在此拿到向量，写事务内不再发起网络 IO。
+    """
     if embedder is None or not _has_embeddings_table(conn):
         return {}
-    texts = []
-    for action in actions:
-        c = action.get("candidate") or {}
-        if action.get("op") not in _VECTOR_OPS or not c.get("quote"):
-            continue
-        text = c.get("body")
-        if text and text not in texts:
-            texts.append(text)
-    if not texts:
+    unique = []
+    for text in texts:
+        if text and text not in unique:
+            unique.append(text)
+    if not unique:
         return {}
     try:
-        vecs = embedder.embed(texts)
-        if len(vecs) == len(texts):
-            return dict(zip(texts, vecs))
+        vecs = embedder.embed(unique)
+        if len(vecs) == len(unique):
+            return dict(zip(unique, vecs))
     except _EMBED_ERRORS:
         pass
     precomputed = {}
-    for text in texts:
+    for text in unique:
         try:
             precomputed[text] = embedder.embed([text])[0]
         except _EMBED_ERRORS:
             continue
     return precomputed
+
+
+def _precompute_vectors(conn, embedder, actions):
+    """事务外算向量：{正文: 向量}，口径同 embed_texts。"""
+    texts = []
+    for action in actions:
+        c = action.get("candidate") or {}
+        if action.get("op") not in _VECTOR_OPS or not c.get("quote"):
+            continue
+        if c.get("body"):
+            texts.append(c["body"])
+    return embed_texts(conn, embedder, texts)
 
 
 def _apply_one(conn, us, uid, action, origin_type, origin_ref, now, vectors,
@@ -127,7 +139,7 @@ def _apply_one(conn, us, uid, action, origin_type, origin_ref, now, vectors,
     if op == "NOOP":
         return _noop(conn, us, uid, action["target"], now)
     if op == "ORPHAN":
-        return _orphan(conn, us, uid, c, now, origin_type, origin_ref)
+        return _orphan(conn, us, uid, c, now, origin_type, origin_ref, vectors)
     raise ValueError(f"unknown op: {op}")
 
 
@@ -226,6 +238,13 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
         " AND variant=?",
         (trace_id, VARIANT_TRACE, trace_seq, now, old["id"], now,
          us, uid, d, t, VARIANT_NORMAL))
+    # 轨迹行 body 与旧版本一致：复制旧向量（本地嵌入免费也不该重算，且避免
+    # 归档行无向量导致取消归档后只能走 BM25）。旧行向量稍后由 _write_vectors 覆盖。
+    if _has_embeddings_table(conn):
+        conn.execute(
+            "INSERT INTO embeddings (entry_id, user_source, user_id, embedding)"
+            " SELECT ?, user_source, user_id, embedding FROM embeddings WHERE entry_id=?",
+            (trace_id, old["id"]))
     # 旧行证据链转移给轨迹行（spec §12：archived 条目保留全部字段与证据链）。
     conn.execute(
         "UPDATE sources SET entry_id=? WHERE user_source=? AND user_id=? AND entry_id=?",
@@ -451,7 +470,7 @@ def _noop(conn, us, uid, target, now) -> bool:
     return True
 
 
-def _orphan(conn, us, uid, c, now, origin_type, origin_ref) -> bool:
+def _orphan(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
     # 观察区键 = topic_new（词表外主题描述）：同用户同 topic_new 复用一行做 reinforce；
     # 空 topic_new 不合并（否则不同主题被压成一行，启用门槛永不满足，I-1）。
     topic_new = (c.get("topic_new") or c.get("topic") or "").strip()
@@ -472,6 +491,9 @@ def _orphan(conn, us, uid, c, now, origin_type, origin_ref) -> bool:
                              status="orphan_topic", now=now,
                              origin_type=origin_type, origin_ref=origin_ref,
                              last_seen_at=now)
+    if entry_id:
+        # 观察区转正（日批/人工）后要能被向量召回；先写向量，转正时无需重嵌
+        vectors.append((entry_id, c["body"]))
     return bool(entry_id)
 
 
@@ -694,6 +716,11 @@ def _write_vectors(conn, us, uid, vectors, precomputed):
         except (json.JSONDecodeError, TypeError, sqlite3.Error):
             # 降级（spec §20）：该条目跳过向量行，条目行保留；维度配错等 sqlite 错误同样不阻断
             continue
+
+
+def write_vector_rows(conn, user_source, user_id, pairs, precomputed) -> None:
+    """在调用方事务内写向量行；pairs 为 (entry_id, body)，与 _write_vectors 同口径。"""
+    _write_vectors(conn, user_source, user_id, pairs, precomputed)
 
 
 def entry_has_vector(conn, entry_id: str) -> bool | None:

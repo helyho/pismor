@@ -16,6 +16,8 @@ from pismor.serving.api import create_app
 from pismor.core import tokenizer
 from pismor.serving.audit import flag_violations, run_audit
 from pismor.serving.backup import backup
+from pismor.serving.vector_health import vector_health
+from pismor.serving.snapshot_purge import purge_snapshots
 from pismor.core.config import load_settings
 from pismor.core.db import get_conn
 
@@ -58,7 +60,17 @@ def daily_once(conn, settings, taxonomy, llm, now, backup_dir, *,
         stats["flagged"] = flag_violations(conn, violations, now)
         stats["admin_audit_purged"] = purge_admin_audit(
             conn, settings.admin.audit_keep_days)
+        # 向量层静默失效巡检：先读主库计数，再备份（反映当日真实状态）
+        stats.update(vector_health(conn))
         backup(conn, backup_dir, keep=settings.backup.keep)
+        # 快照收敛：已彻底删除的用户不得留在任何滚动备份里。
+        # best-effort：单份快照损坏/被锁不应把整个日批标红，下一轮继续收敛。
+        try:
+            stats["snapshot_purged"] = purge_snapshots(conn, backup_dir)["purged"]
+        except Exception:
+            logging.getLogger("mem.serve").exception(
+                "snapshot purge failed; will retry next daily run")
+            stats["snapshot_purge_failed"] = 1
     except Exception as exc:
         _job_finish(conn, job_id, ok=False, error=f"{type(exc).__name__}: {exc}")
         raise

@@ -189,12 +189,15 @@ def _vector_recall(conn, vec_json, user_source, user_id, dimensions, *,
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'"
                     " AND name='embeddings'").fetchone() is None:
         raise sqlite3.OperationalError("embeddings table missing")
-    # 向量行主键为 entries.id（稳定行键），直接 JOIN
+    # 向量行主键为 entries.id（稳定行键），直接 JOIN。
+    # 用户条件必须落在 vec0 的 partition key 上（v 侧）：写在 e 侧语法合法但会退化成
+    # 全库 KNN —— top-k 被其他用户占满，召回为 0 且延迟随存量线性增长。
     sql = ("SELECT {} FROM embeddings v JOIN entries e ON v.entry_id = e.id"
-           " WHERE v.embedding MATCH ? AND v.k = {} AND v.distance <= ?"
-           " AND e.user_source = ? AND e.user_id = ?").format(_MUST_COLS, top_k)
+           " WHERE v.user_source = ? AND v.user_id = ?"
+           " AND v.embedding MATCH ? AND v.k = {} AND v.distance <= ?").format(
+               _MUST_COLS, int(top_k))  # k 必须是字面量；int() 防配置注入
     sql += _recall_filter(recall_conflicts, "e")
-    args = [vec_json, _cos_to_l2(min_similarity), user_source, user_id]
+    args = [user_source, user_id, vec_json, _cos_to_l2(min_similarity)]
     if dimensions:
         sql += " AND e.dimension IN ({})".format(",".join("?" * len(dimensions)))
         args += dimensions

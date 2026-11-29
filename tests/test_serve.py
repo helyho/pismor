@@ -100,3 +100,23 @@ def test_daily_once_reads_auto_activate_from_taxonomy_meta(tmp_path):
     row = conn.execute("SELECT topic, status FROM entries WHERE status='active'").fetchone()
     assert (row["topic"], row["status"]) == ("brevity", "active")
     conn.close()
+
+
+def test_daily_once_survives_snapshot_purge_failure(tmp_path, monkeypatch):
+    """快照清理是声明式收敛：单轮失败只记 stats，不把日批标红。"""
+    serve = _load_serve()
+    taxonomy_path = REPO / "config" / "taxonomy.yaml"
+    settings = _settings(tmp_path, taxonomy_path)
+    conn = get_conn(settings.db_path)
+    init_schema(conn, None)
+
+    def boom(*a, **kw):
+        raise RuntimeError("snapshot locked")
+
+    monkeypatch.setattr(serve, "purge_snapshots", boom)
+    stats = serve.daily_once(conn, settings, load_taxonomy(taxonomy_path),
+                             FakeLLM(), NOW, tmp_path / "bk")
+    assert stats["snapshot_purge_failed"] == 1
+    job = conn.execute("SELECT ok FROM job_runs").fetchone()
+    assert job["ok"] == 1
+    conn.close()

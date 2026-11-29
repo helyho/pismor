@@ -187,7 +187,20 @@ bash scripts/build_web.sh
 
 配置与词表保存后对新请求即时生效；LLM / embedding 连接类字段变更需重启。
 
-数据在 `data/index.db`，按 `backup.keep` 滚动快照到 `backups/db/`，配置历史在 `backups/config/`；`db_path` 变更需重启。
+数据在 `data/index.db`，按 `backup.keep`（默认 7）滚动快照到 `backups/db/`，配置历史在 `backups/config/`；`db_path` 变更需重启。
+
+彻底删除（`DELETE /memory/{source}/{user}?hard=true`）时，主库行与向量立即清除；滚动快照由日批按 `tombstones.purged_at` 收敛清理，最迟 24h 内从所有备份中消失。
+
+### 升级旧库
+
+向量表按 `(user_source, user_id)` 分区（KNN 先按用户切分）。若库里的 `embeddings` 是非分区旧布局，启动会拒绝并提示先执行：
+
+```bash
+python scripts/migrate_vectors.py --db data/index.db --chunk-size 128
+python scripts/backfill_vectors.py --settings config/settings.yaml
+```
+
+`chunk_size` 取每用户条目数的中位数附近（64 / 128 / 256）。迁移前建议停服务并留一份 `VACUUM INTO` 快照。
 
 ---
 

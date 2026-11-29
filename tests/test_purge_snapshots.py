@@ -2,7 +2,7 @@
 import json
 
 from pismor.core.db import get_conn, init_schema
-from scripts.purge_snapshots import purge_snapshots
+from pismor.serving.snapshot_purge import purge_snapshots
 
 NOW = "2026-11-24T00:00:00+00:00"
 

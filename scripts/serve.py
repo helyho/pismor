@@ -17,7 +17,7 @@ from pismor.core import tokenizer
 from pismor.serving.audit import flag_violations, run_audit
 from pismor.serving.backup import backup
 from pismor.serving.vector_health import vector_health
-from scripts.purge_snapshots import purge_snapshots
+from pismor.serving.snapshot_purge import purge_snapshots
 from pismor.core.config import load_settings
 from pismor.core.db import get_conn
 

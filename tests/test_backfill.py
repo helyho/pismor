@@ -19,7 +19,8 @@ def _entry(conn, eid, *, status="active", variant="normal", body="正文", uid="
 
 def _vec_table(conn):
     conn.execute("CREATE VIRTUAL TABLE embeddings USING vec0("
-                 "entry_id TEXT PRIMARY KEY, user_source TEXT, user_id TEXT, embedding float[2])")
+                 "entry_id TEXT PRIMARY KEY, user_source TEXT PARTITION KEY,"
+                 " user_id TEXT PARTITION KEY, embedding float[2], chunk_size=64)")
     conn.commit()
 
 

@@ -117,3 +117,19 @@ def test_rewrite_leaves_no_wal_sidecar(tmp_path):
     for snap in snaps:
         assert not Path(str(snap) + "-wal").exists()
         assert not Path(str(snap) + "-shm").exists()
+
+
+def test_rewrite_removes_preexisting_wal_sidecar(tmp_path):
+    """历史遗留的 -wal/-shm 必须随原子替换一起清掉，否则旧页会被重放。"""
+    from pathlib import Path
+    conn = get_conn(tmp_path / "main.db")
+    init_schema(conn, 2, chunk_size=64)
+    _seed(conn)
+    snaps = _snapshots(conn, tmp_path / "backups")
+    for snap in snaps:
+        Path(str(snap) + "-wal").write_bytes(b"stale")
+        Path(str(snap) + "-shm").write_bytes(b"stale")
+    purge_snapshots(conn, tmp_path / "backups")
+    for snap in snaps:
+        assert not Path(str(snap) + "-wal").exists()
+        assert not Path(str(snap) + "-shm").exists()

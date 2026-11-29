@@ -26,11 +26,14 @@ def test_counts_missing_and_orphan(tmp_path):
     conn.execute("INSERT INTO embeddings (entry_id,user_source,user_id,embedding)"
                  " VALUES ('gone','w','u1',?)", (json.dumps([1.0, 0.0]),))
     conn.commit()
-    assert vector_health(conn) == {"missing_vectors": 1, "orphan_vectors": 1}
+    health = vector_health(conn)
+    assert health["missing_vectors"] == 1 and health["orphan_vectors"] == 1
+    assert health["embeddings_total"] == 2 and health["vector_bloat_ratio"] == 1.0
 
 
 def test_no_embeddings_table_is_not_a_failure(tmp_path):
     conn = get_conn(tmp_path / "n.db")
     init_schema(conn, None)
     _entry(conn, "e1")
-    assert vector_health(conn) == {"missing_vectors": 0, "orphan_vectors": 0}
+    assert vector_health(conn) == {"missing_vectors": 0, "orphan_vectors": 0,
+                                   "embeddings_total": 0, "vector_bloat_ratio": 0.0}

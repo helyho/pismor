@@ -194,7 +194,8 @@ def _vector_recall(conn, vec_json, user_source, user_id, dimensions, *,
     # 全库 KNN —— top-k 被其他用户占满，召回为 0 且延迟随存量线性增长。
     sql = ("SELECT {} FROM embeddings v JOIN entries e ON v.entry_id = e.id"
            " WHERE v.user_source = ? AND v.user_id = ?"
-           " AND v.embedding MATCH ? AND v.k = {} AND v.distance <= ?").format(_MUST_COLS, top_k)
+           " AND v.embedding MATCH ? AND v.k = {} AND v.distance <= ?").format(
+               _MUST_COLS, int(top_k))  # k 必须是字面量；int() 防配置注入
     sql += _recall_filter(recall_conflicts, "e")
     args = [user_source, user_id, vec_json, _cos_to_l2(min_similarity)]
     if dimensions:

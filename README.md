@@ -202,6 +202,9 @@ python scripts/backfill_vectors.py --settings config/settings.yaml
 
 `chunk_size` 取每用户条目数的中位数附近（64 / 128 / 256）。迁移前建议停服务并留一份 `VACUUM INTO` 快照。
 
+彻底删除或大规模轮换后，空闲页不会自动还给文件系统；在低峰或停写窗口执行
+`python scripts/vacuum_db.py --settings config/settings.yaml`（`VACUUM` 会锁库，未放进日批）。
+
 ---
 
 ## 适用场景

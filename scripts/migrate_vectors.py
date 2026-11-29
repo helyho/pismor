@@ -26,8 +26,47 @@ from pismor.core.db import get_conn
 _DIM_RE = re.compile(r"embedding\s+float\[(\d+)\]", re.IGNORECASE)
 
 
+def _has_table(conn, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
+def _recover_stale_backup(conn) -> int:
+    """上次迁移中断（旧表已删、新表空、数据困在 vec_backup）时把缺的行补回。
+
+    Python sqlite3 默认 legacy isolation 下 DDL 不隐式 BEGIN，所以旧实现里
+    「DROP 已提交、INSERT 失败」会留下空分区表 + 中转表；幂等分支若只看
+    PARTITION KEY 就会谎报「已完成」，存量向量静默全丢。
+    """
+    if not _has_table(conn, "vec_backup"):
+        return 0
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        before = _count(conn)
+        conn.execute(
+            "INSERT INTO embeddings(entry_id, user_source, user_id, embedding)"
+            " SELECT entry_id, user_source, user_id, embedding FROM vec_backup v"
+            " WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.entry_id = v.entry_id)")
+        after = _count(conn)
+        conn.execute("DROP TABLE vec_backup")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return after - before
+
+
 def migrate(conn, *, chunk_size: int = 128, vacuum: bool = True) -> dict:
-    """执行迁移；返回 {migrated, rows, dropped_null, dimensions, chunk_size}。"""
+    """执行迁移；返回 {migrated, recovered, rows, dropped_null, dimensions, chunk_size}。
+
+    全部 DDL/DML 在显式 BEGIN IMMEDIATE 事务内完成：legacy isolation 下 `with conn`
+    不会为 DDL 开事务，失败会留下「旧表已删、新表空」的半迁移。
+    """
+    if chunk_size <= 0 or chunk_size % 8:
+        raise ValueError(f"chunk_size 必须是 8 的正整数倍（vec0 限制），收到 {chunk_size}")
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='embeddings'").fetchone()
     if row is None:
@@ -38,8 +77,9 @@ def migrate(conn, *, chunk_size: int = 128, vacuum: bool = True) -> dict:
         raise RuntimeError(f"无法从 embeddings DDL 解析向量维度：{ddl}")
     dimensions = int(match.group(1))
     if "PARTITION KEY" in ddl:
-        return {"migrated": False, "rows": _count(conn), "dropped_null": 0,
-                "dimensions": dimensions, "chunk_size": _chunk_size(conn)}
+        recovered = _recover_stale_backup(conn)
+        return {"migrated": False, "recovered": recovered, "rows": _count(conn),
+                "dropped_null": 0, "dimensions": dimensions, "chunk_size": _chunk_size(conn)}
 
     dropped = conn.execute(
         "SELECT COUNT(*) FROM embeddings WHERE user_source IS NULL OR user_id IS NULL"
@@ -47,7 +87,12 @@ def migrate(conn, *, chunk_size: int = 128, vacuum: bool = True) -> dict:
     # 旧库可能从未跑过新 init_schema：vec_meta 不存在，迁移脚本自建
     conn.execute("CREATE TABLE IF NOT EXISTS vec_meta (key TEXT PRIMARY KEY, value TEXT)")
     conn.commit()
-    with conn:
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if _has_table(conn, "vec_backup"):
+            conn.execute("DROP TABLE vec_backup")  # 上次 CREATE 成功但 DROP 失败
         conn.execute(
             "CREATE TABLE vec_backup AS SELECT entry_id, user_source, user_id, embedding"
             " FROM embeddings WHERE user_source IS NOT NULL AND user_id IS NOT NULL")
@@ -65,10 +110,14 @@ def migrate(conn, *, chunk_size: int = 128, vacuum: bool = True) -> dict:
                            ("chunk_size", str(int(chunk_size)))):
             conn.execute(
                 "INSERT OR REPLACE INTO vec_meta(key,value) VALUES(?,?)", (key, value))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     rows = _count(conn)
     if vacuum:
         conn.execute("VACUUM")  # 回收旧表页；大库耗时与库体积成正比
-    return {"migrated": True, "rows": rows, "dropped_null": dropped,
+    return {"migrated": True, "recovered": 0, "rows": rows, "dropped_null": dropped,
             "dimensions": dimensions, "chunk_size": int(chunk_size)}
 
 
@@ -77,7 +126,10 @@ def _count(conn) -> int:
 
 
 def _chunk_size(conn) -> str | None:
-    row = conn.execute("SELECT value FROM vec_meta WHERE key='chunk_size'").fetchone()
+    try:
+        row = conn.execute("SELECT value FROM vec_meta WHERE key='chunk_size'").fetchone()
+    except sqlite3.OperationalError:  # 旧库没有 vec_meta
+        return None
     return row["value"] if row is not None else None
 
 
@@ -95,11 +147,15 @@ def main(argv=None) -> int:
             if row is None:
                 print("embeddings 表不存在")
                 return 1
-            print(f"partitioned={'PARTITION KEY' in (row['sql'] or '')} rows={_count(conn)}")
+            ddl = row["sql"] or ""
+            dims = _DIM_RE.search(ddl)
+            print(f"partitioned={'PARTITION KEY' in ddl} rows={_count(conn)} "
+                  f"dimensions={dims.group(1) if dims else '?'} chunk_size={_chunk_size(conn)}")
             return 0
         stats = migrate(conn, chunk_size=args.chunk_size)
     if not stats["migrated"]:
-        print(f"已是分区布局，无需迁移（rows={stats['rows']}）")
+        note = f"，恢复中断迁移 {stats['recovered']} 行" if stats.get("recovered") else ""
+        print(f"已是分区布局，无需迁移（rows={stats['rows']}{note}）")
         return 0
     print(f"迁移完成：rows={stats['rows']} dropped_null={stats['dropped_null']} "
           f"dimensions={stats['dimensions']} chunk_size={stats['chunk_size']}")

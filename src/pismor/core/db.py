@@ -180,9 +180,15 @@ def _ensure_embeddings(conn: sqlite3.Connection, dimensions: int, chunk_size: in
                      (str(int(chunk_size)),))
     meta = {r["key"]: r["value"] for r in conn.execute("SELECT key,value FROM vec_meta")}
     recorded = meta.get("dimensions")
-    if recorded is not None and int(recorded) != dimensions:
+    try:
+        recorded_dims = int(recorded) if recorded is not None else None
+    except (TypeError, ValueError):
         raise RuntimeError(
-            f"向量维度与库不一致（库 {recorded} → 配置 {dimensions}）。"
+            f"vec_meta.dimensions 脏值 {recorded!r}：请删除 vec_meta 后重启，"
+            "或执行 scripts/migrate_vectors.py 重建向量表") from None
+    if recorded_dims is not None and recorded_dims != dimensions:
+        raise RuntimeError(
+            f"向量维度与库不一致（库 {recorded_dims} → 配置 {dimensions}）。"
             "请执行 scripts/migrate_vectors.py 重建向量表")
     conn.execute("INSERT OR REPLACE INTO vec_meta(key,value) VALUES('layout','partitioned')")
     conn.execute("INSERT OR REPLACE INTO vec_meta(key,value) VALUES('dimensions',?)",

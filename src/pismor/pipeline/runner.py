@@ -326,7 +326,10 @@ def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
         return 0
     precomputed = writer.embed_texts(conn, embedder, [c["body"] for c in rows])
     n = 0
-    with conn:
+    if conn.in_transaction:
+        conn.commit()  # 契约：进入前不持有挂起事务，整批由本函数提交
+    conn.execute("BEGIN IMMEDIATE")  # 一批一次提交（legacy isolation 下 with conn 不覆盖 DDL）
+    try:
         for c in rows:
             conn.execute("SAVEPOINT pending_row")
             try:
@@ -344,11 +347,16 @@ def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
                     (entry_id, us, uid, origin_type, origin_ref,
                      c["quote"], c.get("kind") or "explicit"))
                 writer.write_vector_rows(conn, us, uid, [(entry_id, c["body"])], precomputed)
-                conn.execute("RELEASE pending_row")
                 n += 1
-            except sqlite3.IntegrityError:
+            except sqlite3.Error:
+                # 约束冲突/锁/IO 都只丢该条：后续候选继续，不整批回滚
                 conn.execute("ROLLBACK TO pending_row")
-                conn.execute("RELEASE pending_row")  # 同 key 重复候选：跳过，不重复排队
+            finally:
+                conn.execute("RELEASE pending_row")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return n
 
 

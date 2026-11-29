@@ -213,3 +213,53 @@ def test_write_pending_creates_vector_rows(conn):
     row = conn.execute("SELECT id FROM entries WHERE status='pending_review'").fetchone()
     hit = conn.execute("SELECT 1 FROM embeddings WHERE entry_id=?", (row["id"],)).fetchone()
     assert hit is not None
+
+
+def _pending_cand(topic="style", body="回答短一点"):
+    return {"dimension": "preference", "topic": topic, "body": body,
+            "summary": body, "confidence": 0.7, "kind": "explicit",
+            "quote": body, "topic_new": None}
+
+
+def test_write_pending_uses_single_transaction(conn):
+    """多条 pending 一次提交；SAVEPOINT 只做单条隔离。"""
+    conn.execute("CREATE VIRTUAL TABLE embeddings USING vec0("
+                 "entry_id TEXT PRIMARY KEY, user_source TEXT, user_id TEXT, embedding float[4])")
+    conn.commit()
+
+    class E:
+        def embed(self, texts):
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    events = []
+    conn.set_trace_callback(events.append)
+    try:
+        n = runner._write_pending(
+            conn, "w", "u", [_pending_cand("a"), _pending_cand("b")],
+            "text", "e1", NOW, embedder=E())
+    finally:
+        conn.set_trace_callback(None)
+    assert n == 2
+    commits = [e for e in events if e.strip().upper().startswith("COMMIT")]
+    assert len(commits) == 1
+
+
+def test_write_pending_continues_after_sqlite_error(conn):
+    """单条 SQLite 错误（锁/IO/约束）只丢该条，其余候选照写。"""
+    import sqlite3
+    conn.execute("CREATE VIRTUAL TABLE embeddings USING vec0("
+                 "entry_id TEXT PRIMARY KEY, user_source TEXT, user_id TEXT, embedding float[4])")
+    conn.commit()
+
+    class E:
+        def embed(self, texts):
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    bad = _pending_cand("b")
+    bad["summary"] = object()  # InterfaceError（sqlite3.Error 子类）：旧代码只捕 IntegrityError 会整批丢
+    n = runner._write_pending(
+        conn, "w", "u", [_pending_cand("a"), bad, _pending_cand("c")],
+        "text", "e1", NOW, embedder=E())
+    assert n == 2
+    topics = {r["topic"] for r in conn.execute("SELECT topic FROM entries").fetchall()}
+    assert topics == {"a", "c"}

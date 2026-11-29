@@ -42,9 +42,14 @@ def _missing(conn, after_rowid: int, limit: int):
 def backfill(conn, embedder, batch_size: int = 200) -> dict:
     """按 rowid 游标分批补齐；返回 {scanned, written, failed}。"""
     stats = {"scanned": 0, "written": 0, "failed": 0}
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'"
-                    " AND name='embeddings'").fetchone() is None:
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table'"
+                       " AND name='embeddings'").fetchone()
+    if row is None:
         return stats  # 向量未启用（embedding.enabled=false）：无事可做
+    if "PARTITION KEY" not in (row["sql"] or ""):
+        raise RuntimeError(
+            "embeddings 是非分区旧布局：请先执行 scripts/migrate_vectors.py，"
+            "否则回填的向量在服务启动时会被布局校验拒绝")
     after = 0
     while True:
         rows = _missing(conn, after, batch_size)

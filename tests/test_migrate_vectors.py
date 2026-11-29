@@ -58,3 +58,53 @@ def test_migrated_db_passes_init_schema(tmp_path):
     c = _legacy(tmp_path)
     migrate(c, chunk_size=64, vacuum=False)
     init_schema(c, 2)  # 不应抛「非分区旧布局」或维度不一致
+
+
+# ---- 审查 C1：迁移必须原子；非法 chunk_size 在 DDL 前拒绝；半迁移可恢复 ----
+
+
+def test_migrate_rolls_back_when_insert_fails(tmp_path):
+    import sqlite3
+    c = _legacy(tmp_path)
+
+    def deny(action, arg1, arg2, dbname, trigger):
+        if action == sqlite3.SQLITE_INSERT and arg1 == "embeddings":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    c.set_authorizer(deny)
+    with pytest.raises(sqlite3.DatabaseError):
+        migrate(c, chunk_size=64, vacuum=False)
+    c.set_authorizer(None)
+
+    ddl = c.execute("SELECT sql FROM sqlite_master WHERE name='embeddings'").fetchone()["sql"]
+    assert "PARTITION KEY" not in ddl          # 旧表原样保留
+    assert c.execute("SELECT COUNT(*) c FROM embeddings").fetchone()["c"] == 2
+    assert c.execute("SELECT COUNT(*) c FROM sqlite_master WHERE name='vec_backup'"
+                     ).fetchone()["c"] == 0
+
+
+def test_migrate_rejects_chunk_size_not_multiple_of_eight(tmp_path):
+    c = _legacy(tmp_path)
+    with pytest.raises(ValueError, match="chunk_size"):
+        migrate(c, chunk_size=100, vacuum=False)
+    ddl = c.execute("SELECT sql FROM sqlite_master WHERE name='embeddings'").fetchone()["sql"]
+    assert "PARTITION KEY" not in ddl          # 校验先于任何 DDL
+
+
+def test_migrate_recovers_interrupted_migration(tmp_path):
+    """旧表已删、新表空、数据困在 vec_backup：重跑必须补回而不是谎报已完成。"""
+    c = _legacy(tmp_path)
+    c.execute("CREATE TABLE vec_backup AS"
+              " SELECT entry_id,user_source,user_id,embedding FROM embeddings")
+    c.execute("DROP TABLE embeddings")
+    c.execute("CREATE VIRTUAL TABLE embeddings USING vec0("
+              "entry_id TEXT PRIMARY KEY, user_source TEXT PARTITION KEY,"
+              " user_id TEXT PARTITION KEY, embedding float[2], chunk_size=64)")
+    c.commit()
+
+    stats = migrate(c, chunk_size=64, vacuum=False)
+    assert stats["recovered"] == 2
+    assert c.execute("SELECT COUNT(*) c FROM embeddings").fetchone()["c"] == 2
+    assert c.execute("SELECT COUNT(*) c FROM sqlite_master WHERE name='vec_backup'"
+                     ).fetchone()["c"] == 0

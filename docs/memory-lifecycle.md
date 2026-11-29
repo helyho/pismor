@@ -79,7 +79,7 @@
 | `assembler.clarify_ttl_days` | 7 | 澄清问题默认 TTL |
 | `embedding.min_similarity` | 0.5 | 向量召回 cosine 下限 |
 | `intake.max_content_chars` | 8192 | text 内容长度上限 |
-| `backup.keep` | 30 | 备份保留份数 |
+| `backup.keep` | 7 | 备份保留份数（`VACUUM INTO` 全量快照；向量表按用户分区后随存量增长） |
 | `serve.daily_interval_seconds` | 86400 | 日批周期 |
 
 配置校验只要求 `gate.auto_min > gate.review_min`（两者都在 0~1），没有“auto_min 不得低于 0.6”的额外下限。
@@ -541,6 +541,7 @@ AND julianday(updated_at) < julianday(now) - 180
 ### 10.7 备份与运行记录
 
 - 每轮结束 `VACUUM INTO` 备份数据库到 `backup.root/db`，保留最近 `backup.keep` 份；
+- 同一批任务按 `tombstones.purged_at` 清理所有快照里的已彻底删除用户（`VACUUM INTO` 副本原子替换）；
 - 词表写回前会备份到 `backup.root/config`；
 - `job_runs` 记录开始/结束、是否成功、统计 JSON 与错误；
 - 服务启动时执行 `PRAGMA integrity_check`，非 `ok` 拒绝启动。

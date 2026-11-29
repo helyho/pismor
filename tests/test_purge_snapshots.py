@@ -104,3 +104,16 @@ def test_snapshot_without_purged_user_is_not_rewritten(tmp_path):
     assert stats["rewritten"] == 0 and stats["skipped"] == 2
     assert [p.stat().st_mtime_ns for p in snaps] == before
     assert purge_snapshots(conn, tmp_path / "backups")["skipped"] == 2
+
+
+def test_rewrite_leaves_no_wal_sidecar(tmp_path):
+    """原子替换后不得残留 -wal/-shm：否则下一次打开快照会误读旧日志。"""
+    from pathlib import Path
+    conn = get_conn(tmp_path / "main.db")
+    init_schema(conn, 2, chunk_size=64)
+    _seed(conn)
+    snaps = _snapshots(conn, tmp_path / "backups")
+    purge_snapshots(conn, tmp_path / "backups")
+    for snap in snaps:
+        assert not Path(str(snap) + "-wal").exists()
+        assert not Path(str(snap) + "-shm").exists()

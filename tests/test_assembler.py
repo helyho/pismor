@@ -465,3 +465,17 @@ def test_policy_from_settings_binds_all():
     assert policy.dimension_order == ["identity", "taboo"]
     assert policy.write_clarifications is False
     assert policy.include_memory is True
+
+
+def test_must_have_keeps_taboo_marked_by_lower_priority_conflict(conn):
+    """taboo 行被写入 conflict_with（指向被降级的对方）仍必须入必带集。"""
+    _entry(conn, "taboo", "tool", "不要生成 Excel 公式", conf=0.95,
+           conflict_with=json.dumps(["preference_tool"]))
+    _entry(conn, "preference", "tool", "偏好 Python", status="degraded",
+           variant="conflict", variant_seq=1, conf=0.72)
+    conn.commit()
+
+    pack = assemble(conn, None, "w", "u1")
+    ids = [e["id"] for e in pack["entries"]]
+    assert "taboo_tool" in ids
+    assert ids[0] == "taboo_tool"

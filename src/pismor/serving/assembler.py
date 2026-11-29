@@ -132,7 +132,19 @@ def _must_have(conn, user_source, user_id, dimension_order=None, *,
     # dimensions 白名单只作用于相关集；必带集（taboo+identity）无条件恒在
     sql = ("SELECT {} FROM entries WHERE user_source=? AND user_id=?"
            " AND dimension IN ('taboo','identity')"
-           + _recall_filter(recall_conflicts)).format(_MUST_COLS)
+           + " AND " + recallable_sql("entries", conflict_mode="all")).format(_MUST_COLS)
+    if not recall_conflicts:
+        # taboo 恒胜：只有「指向的全是已降级/冲突副本」的 taboo 才放宽争议过滤；
+        # 未裁决的 taboo↔taboo 双存行仍必须排除（variant 语义依赖这一点）。
+        sql += (
+            " AND (dimension<>'taboo' OR conflict_with IS NULL OR NOT EXISTS ("
+            " SELECT 1 FROM entries AS peer, json_each(entries.conflict_with) AS j"
+            " WHERE peer.user_source=entries.user_source"
+            " AND peer.user_id=entries.user_id"
+            " AND peer.id=j.value"
+            " AND (peer.dimension='taboo' OR peer.status='active' OR peer.variant='normal')"
+            "))"
+        )
     args = [user_source, user_id]
     sql += " ORDER BY confidence DESC"
     order = {d: i for i, d in enumerate(dimension_order or _RENDER_ORDER)}

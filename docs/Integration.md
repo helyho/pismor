@@ -6,18 +6,28 @@
 
 ## 1. 接入模型
 
+一轮对话的完整时序是**先取后用、用完再报**：
+
 ```mermaid
 sequenceDiagram
+    autonumber
+    participant U as 用户
     participant Biz as 业务后端
     participant P as pismor
     participant LLM as LLM 网关
 
-    Biz->>P: POST /events（202，异步）
-    P->>LLM: 命中触发条件时抽取/决策
-    Biz->>P: GET /memory/{source}/{user_ref}
-    P-->>Biz: entries / rendered
-    Biz->>LLM: system + rendered + 用户问题
+    U->>Biz: 本轮消息
+    Biz->>P: GET /memory/{source}/{user_ref}（query=本轮话题，budget=2000）
+    P-->>Biz: rendered（记忆包；永不返回 5xx）
+    Biz->>LLM: system + rendered + 用户消息
+    LLM-->>Biz: 回复
+    Biz-->>U: 回复
+    Biz->>P: POST /events（202，异步登记本轮对话）
+    P->>LLM: 命中触发条件时抽取 / 冲突决策
+    P->>P: 入库 active / 进复核队列 / 进观察区
 ```
+
+这里有两个容易反直觉的点：**本轮注入的记忆只能来自此前已入库的条目**；**本轮上报的对话最快下一轮才可能被召回**，因为写入是异步的。
 
 三条必须理解的原则：
 
@@ -119,7 +129,9 @@ text 事件跳过触发分级、直通抽取。内容默认视为用户本人的
 - 不传 `event_id` 时，服务按 `source/user_ref/ts/content/messages` 的 canonical hash 生成，并回写到事件。
 - 去重键是 `(source, event_id)`：同一 `source` 下同 ID 只处理一次，重复请求返回 `200 {"deduplicated": true}`。
 - `force_extract` 不参与 hash，且只对首次提交生效；事后想补抽，必须换新的 `event_id`（或 `ts`）。
-- 管线后台失败时会撤销"已见"标记，因此**用同一个 `event_id` 重发可以重放**。
+- 管线后台失败时会撤销“已见”标记，因此**用同一个 `event_id` 重发可以重放**。
+- 事件已登记后用户才行使用删除权时，管线会跳过该事件并撤销“已见”标记；管理后台恢复该用户后，用同一 `event_id` 重发即可入库。
+- 上报的 `ts` 超出「未来 5 分钟 / 过去 365 天」时，服务回落到接收时间（避免未来时间戳让条目永不归档），事件仍正常处理。
 
 建议由业务侧生成并持久化 `event_id`（例如 `session_id:turn` 或上游消息 ID），重试时复用；这样网络抖动不会产生重复记忆。
 
@@ -143,10 +155,12 @@ text 事件跳过触发分级、直通抽取。内容默认视为用户本人的
 | `200` | `{"deduplicated": true}` | 重复事件 | 视为成功，忽略 |
 | `410` | `{"detail": "memory deleted"}` | 用户已行使删除权 | 停止上报该用户 |
 | `413` | `{"detail":"request body too large"}` | 请求体超过 `serve.max_request_bytes`（默认 1 MiB） | 拆分后重发，不要重试 |
-| `422` | `{"detail": "<校验错误文本>"}` | 字段不合法或事件超长 | 不要重试，修数据后换新请求 |
+| `422` | `{"detail": "<校验错误文本>"}` | 字段不合法、事件超长，或 `source`/`user_ref` 归一后为空 | 不要重试，修数据后换新请求 |
 | `5xx` | — | 服务异常 | 指数退避重试，保持同 `event_id` |
 
 重试建议：网络错误 / 5xx 最多重试 3–5 次（如 1s、2s、4s）；422 修数据；410 不再上报，直到管理后台恢复该用户。
+
+**键与字段边界**：`source`/`user_ref` 先做首尾空白归一，再用于去重与墓碑判断——不要用带空格的键区分用户（会被视为同一用户）。字段上限：`event_id` ≤ 256、`session_id` ≤ 256、`title` ≤ 200、`origin_ref` ≤ 512、`turn` ≥ 0。
 
 **可靠性边界**：后台任务是进程内的 `BackgroundTasks`，不是持久消息队列。进程若在任务执行前崩溃，这一条可能丢失；由于登记已落库，用同一个 `event_id` 重发会被去重挡住。高可靠场景建议：
 
@@ -258,6 +272,8 @@ messages = [
 
 ## 5. 记忆生效时序
 
+一轮对话的完整调用顺序见 [§1 接入模型](#1-接入模型)；本节只看时间维度。
+
 | 阶段 | 时延 / 行为 |
 |---|---|
 | `POST /events` | 立即 `202`，后台线程执行 |
@@ -272,13 +288,17 @@ messages = [
 
 ## 6. 运营与治理接口
 
+6.1–6.2、6.4 为管理后台接口，6.3 删除权为公开接口。
+
 ### 6.1 复核队列
 
+复核队列与判定只在管理后台提供（`/admin/api/review/*`），公开 API 不暴露复核入口；后台当前为本地管理员占位，未接真实认证。
+
 ```bash
-curl -s http://127.0.0.1:8300/review/queue
+curl -s "http://127.0.0.1:8300/admin/api/review/queue?page=1&page_size=50"
 ```
 
-返回 `{"items": [...]}`，包含 `pending_review` 行与未消解的矛盾双存行。关键字段：
+返回 `{"items": [...], "total": N, "page": 1, "page_size": 50}`，包含 `pending_review` 行与未消解的矛盾双存行。关键字段：
 
 - `entry_id`：条目稳定行键（32 字符 hex，如 `9f1c2d3e4b5a6789012345678abcdef0`），不是 `dimension_topic` 拼接值；直接使用队列返回的值
 - `entry_version`：条目 `updated_at`，判定时的 CAS 版本
@@ -287,18 +307,20 @@ curl -s http://127.0.0.1:8300/review/queue
 ### 6.2 复核判定
 
 ```bash
-curl -s -X POST \
-  "http://127.0.0.1:8300/review/chat_prod/u_10086/9f1c2d3e4b5a6789012345678abcdef0/decision" \
+curl -s -X POST "http://127.0.0.1:8300/admin/api/review/decision" \
   -H 'Content-Type: application/json' \
-  -d '{"decision": "confirm", "entry_version": "2026-11-24T10:05:00+00:00", "note": "确认"}'
+  -d '{"user_source": "chat_prod", "user_id": "u_10086",
+       "entry_id": "9f1c2d3e4b5a6789012345678abcdef0",
+       "decision": "confirm", "entry_version": "2026-11-24T10:05:00+00:00",
+       "note": "确认"}'
 ```
 
 - `decision`：`confirm`（确认保留；观察区行转正）、`remove`（移除）、`fix`（仅覆盖 `body` / `summary`）。
 - `topic`：`confirm` 时可把自由主题归一到词表白名单内。
-- `entry_id` 直接使用复核队列或条目接口返回的行键放进 URL 路径，不要用维度/主题自行拼接；键中不含 `@`、`/`，无需 URL 转义。
+- `entry_id` 直接使用复核队列或条目接口返回的行键，放进请求体，不要用维度/主题自行拼接。
 - `entry_version` 不匹配时返回 `{"noop": true}`，表示判定作废（先到者生效）。
 - `invalid_topic: true` 表示目标 topic 不在维度白名单内。
-- 管理后台使用 `/admin/api/review/decision`，语义相同。
+- 该接口即管理后台使用；公开 API 不提供复核判定。
 
 ### 6.3 删除权
 
@@ -311,6 +333,7 @@ curl -s -X DELETE http://127.0.0.1:8300/memory/chat_prod/u_10086 \
 - 默认软删除：写墓碑，召回立即返回空包、复核队列与列表隐藏，但数据保留，可在管理后台恢复。
 - 条目级物理删除：`DELETE /memory/{source}/{native_id}/entries/{entry_id}`，默认级联删除同维度同主题的 conflict 副本，不可恢复；目标不存在返回 `204`，用户处于墓碑返回 `410`；操作按 `x-requested-by` 写审计。管理端的预览+删除见 §6.4。
 - 删除后上报返回 `410`，直到恢复。
+- 管理端删除已删除用户的残留默认返回 `410`；需显式传 `force=true` 且具备 `memory.purge_tombstoned` 权限（否则 `403`），审计中记录 `force=true`。
 - `x-requested-by` 用于留痕，建议传调用方服务名。
 
 ### 6.4 管理后台
@@ -320,6 +343,9 @@ curl -s -X DELETE http://127.0.0.1:8300/memory/chat_prod/u_10086 \
 - 条目接口：`GET /admin/api/entries`（列表，另有 `/facets`、`/detail`）、`PATCH /admin/api/entries`（编辑，预检 `/validate-edit`）、`POST /admin/api/entries`（手工创建，预检 `/validate-create`，词表 `GET /entries/topics`）；条目级删除为 `GET /entries/delete-preview` 预览 + `DELETE /entries` 执行。
 - 手工创建/编辑会先对 `user_source`/`user_id`/`dimension`/`topic` 做首尾空白归一，再查重与落库；正文上限取 `pipeline.max_body_chars`（不低于 200）。
 - 删除预览与执行在同一事务内：期间级联集合（同键 conflict 副本）变化时返回 `409`，提示「条目已变化，请重新预览」。
+- 预览返回 `impacts`（条目/来源/复核记录/向量/待澄清的全量删除计数）与 `recall_unlocked`（删除 conflict 副本后会解除冲突锁定、立即进入召回的条目），界面需显著展示；已删除用户的预览带 `user_deleted=true`。
+- 删除已删除用户的残留默认 `410`；需 `force=true` 且具备 `memory.purge_tombstoned` 权限（见 §6.3）。
+- 编辑与删除的审计只记录元数据与内容摘要（`changed_fields`、`before/after` 的 `summary` 与 `body_sha256`），不保存正文原文。
 - **当前没有真实认证**：`get_principal` 恒返回本地管理员。不要直接暴露到公网；如必须，放在网关鉴权之后。
 
 ## 7. 安全与合规
@@ -342,7 +368,7 @@ curl -s -X DELETE http://127.0.0.1:8300/memory/chat_prod/u_10086 \
 | `422` 且提到 `max_length` | text 事件 `content` 超限 | 拆分到 ≤ 8192，或调大 `intake.max_content_chars` |
 | `200 {"deduplicated": true}` | 同 `(source, event_id)` 重复 | 正常；要补抽就换 `event_id` |
 | `410 {"detail": "memory deleted"}` | 用户已删除记忆 | 停止上报；管理后台恢复 |
-| 召回 `rendered` 为空 | 无记忆 / 未触发抽取 / 仍在复核或观察区 / 已删除 | 查 `/review/queue`、日志；必要时 `force_extract` 一轮 |
+| 召回 `rendered` 为空 | 无记忆 / 未触发抽取 / 仍在复核或观察区 / 已删除 | 查 `/admin/api/review/queue`、日志；必要时 `force_extract` 一轮 |
 | 召回只有 taboo + identity | 没传 `query`，或没有相关条目 | 传最近一条 user 消息 |
 | 向量召回不生效 | `embedding.enabled=false` 或服务不可达 | 看日志、按 README 自检 embedding 接口；会自动回退 BM25 |
 | `/admin` 提示"尚未构建" | `web/dist` 不存在 | `bash scripts/build_web.sh` 后重启 |

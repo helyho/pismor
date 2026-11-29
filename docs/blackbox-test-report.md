@@ -3,11 +3,12 @@
 - 测试对象：pismor 画像记忆服务（`scripts/serve.py`）
 - 测试形态：bash + curl + jq + sqlite3，真实进程、真实 HTTP、真实 SQLite
 - 配置：`config/settings.example.yaml` 原样传入，无副本、无注入
-- 测试套件：`tests/blackbox/`（`run.sh` + `lib.sh` + 6 个用例域）
+- 测试套件：`tests/blackbox/`（`run.sh` + `lib.sh` + 7 个用例域）
 - 提交范围：`0b4c7a1..785214c`（25 个提交，46 文件，+1830/−236；其中 `cddb7c0` 为并行完成的 FTS/BM25 检索升级，本套件在其之上验收）
 - 报告日期：2026-11-25
 
-> **历史报告**：文中 `dimension_topic@scope` 行键为当时实现。2026-11-27 起 scope 已移除；2026-11-28 起行键改为 uuid，接口 `/profile` 更名为 `/memory`。当前基线为 455 个单测，黑盒用例数以下方“当前套件”为准；本报告结论仅代表 2026-11-25 的提交范围。
+> **历史报告**：文中 `dimension_topic@scope` 行键为当时实现。2026-11-27 起 scope 已移除；2026-11-28 起行键改为 uuid，接口 `/profile` 更名为 `/memory`。当前基线为 557 个单测，黑盒用例数以下方“当前套件”为准；本报告结论仅代表 2026-11-25 的提交范围。
+- 后续变更：2026-11-28 public 复核路由（`GET /review/queue`、`POST /review/{user_source}/{user_id}/{entry_id}/decision`）移除，复核仅保留在 `/admin/api/review/*`，套件相应改走管理端接口
 - 后续变更：导出功能已于 2026-11-26 移除（`GET /export`、`exporter.py`、`export_root`），相关用例（原 T17/T18/T25）不再保留；2026-11-26 新增对话路径用例并按域重排编号，随后新增澄清回流闭环用例 T18，其后编号顺延为 25 条；本报告编号以当前套件为准
 
 ## 1. 执行摘要

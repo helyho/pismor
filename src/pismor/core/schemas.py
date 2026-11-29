@@ -2,7 +2,8 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
-import hashlib, json
+import hashlib
+import json
 import re
 
 # source/user_ref 是条目主键的成分：控制字符会碰撞不同的键，检索互相串扰（F5）。
@@ -13,8 +14,14 @@ _KEY_UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 class _Base(BaseModel):
     source: str = Field(min_length=1, max_length=128)
     user_ref: str = Field(min_length=1, max_length=128)
-    event_id: str | None = None
+    event_id: str | None = Field(default=None, max_length=256)
     ts: str
+
+    @field_validator("source", "user_ref", mode="before")
+    @classmethod
+    def _normalize_key(cls, value):
+        """上报键统一 strip：' u1 ' 与 'u1' 必须是同一用户，否则可绕过墓碑预检（审查 #1）。"""
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("source", "user_ref")
     @classmethod
@@ -44,8 +51,9 @@ def canonical_hash(ev: dict) -> str:
 
 class ConversationEvent(_Base):
     event_type: Literal["conversation"] = "conversation"
-    session_id: str
-    turn: int
+    session_id: str = Field(max_length=256)
+    # 轮次只用于排序/展示：负数或超大值会污染提示词与统计，入库侧限幅。
+    turn: int = Field(ge=0, le=1_000_000)
     messages: list[dict] = Field(min_length=1)  # [{"role": "user"|"assistant", "text": str}]
     # 上报方判定本轮值得抽取；None 等同 false
     force_extract: bool | None = None
@@ -72,8 +80,9 @@ class ConversationEvent(_Base):
 class TextEvent(_Base):
     event_type: Literal["text"] = "text"
     content: str = Field(min_length=1)  # 上限 max_length 由 intake 按 settings.intake 校验
-    title: str | None = None
-    origin_ref: str | None = None
+    title: str | None = Field(default=None, max_length=200)
+    # origin_ref 会写入 sources 并参与证据链展示：无上限时单事件可写入任意长文本。
+    origin_ref: str | None = Field(default=None, max_length=512)
 
 
 EventIn = ConversationEvent | TextEvent

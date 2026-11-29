@@ -249,6 +249,11 @@ async function confirmDelete(cascade: boolean): Promise<void> {
       cascade: String(cascade),
       expected_version: preview.target.updated_at,
     })
+    if (preview.user_deleted) params.set('force', 'true')
+    if (preview.user_deleted) {
+      // 已删除用户的残留：后端默认 410，需显式 force + 权限 memory.purge_tombstoned
+      params.set('force', 'true')
+    }
     const result = await api<{ deleted: string[] }>(`/entries?${params.toString()}`, {
       method: 'DELETE',
     })
@@ -273,6 +278,15 @@ async function confirmDelete(cascade: boolean): Promise<void> {
     } else if (e instanceof ApiError && e.status === 409) {
       // 级联范围或版本已变化：关闭确认框，让用户重新预览
       deleteVisible.value = false
+    } else if (e instanceof ApiError && e.status === 410) {
+      deleteError.value = '用户已删除；清理残留需要 memory.purge_tombstoned 权限'
+    } else if (e instanceof ApiError && e.status === 403) {
+      deleteError.value = '缺少 force 清理权限：memory.purge_tombstoned'
+    } else if (e instanceof ApiError && e.status === 403) {
+      ElMessage.error('缺少权限 memory.purge_tombstoned，无法清理已删除用户的残留')
+    } else if (e instanceof ApiError && e.status === 410) {
+      deleteVisible.value = false
+      ElMessage.error('用户已删除，清理残留需要 force 权限')
     }
   } finally {
     deleting.value = false

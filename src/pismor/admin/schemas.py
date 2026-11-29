@@ -340,6 +340,8 @@ class EntryEditConflict(BaseModel):
 class EntryEditCheckOut(BaseModel):
     ok: bool
     errors: list[str] = Field(default_factory=list)
+    # 与 errors 一一对应的稳定错误码（审查 #7：前端按 code 定位字段）
+    codes: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     conflicts: list[EntryEditConflict] = Field(default_factory=list)
 
@@ -371,11 +373,32 @@ class EntryDeleteCascaded(BaseModel):
     updated_at: str
 
 
+class EntryDeleteRecall(BaseModel):
+    """删除冲突副本后会被解除锁定并进入召回的存活行（审查 #14）。"""
+    id: str
+    dimension: str
+    topic: str
+    status: str
+    summary: str
+
+
+class EntryDeleteImpacts(BaseModel):
+    """删除的连带影响计数（审查 #15）。"""
+    entries: int = 0
+    sources: int = 0
+    review_history: int = 0
+    embeddings: int = 0
+    pending_clarifications: int = 0
+
+
 class EntryDeletePreviewOut(BaseModel):
     target: EntryDeleteTarget
     cascaded: list[EntryDeleteCascaded] = Field(default_factory=list)
     total: int
     warnings: list[str] = Field(default_factory=list)
+    recall_unlocked: list[EntryDeleteRecall] = Field(default_factory=list)
+    impacts: EntryDeleteImpacts = Field(default_factory=EntryDeleteImpacts)
+    user_deleted: bool = False
 
 
 class EntryDeleteOut(BaseModel):
@@ -430,6 +453,9 @@ class EntryValidateOut(BaseModel):
     errors: list[FieldErrorOut] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     conflicts: list[EntryConflictRow] = Field(default_factory=list)
+    # 预检与创建同口径（审查 #5）：预计落库状态与 cap 后的置信度
+    predicted_status: str | None = None
+    confidence: float | None = None
 
 
 class ConfigWriteIn(BaseModel):

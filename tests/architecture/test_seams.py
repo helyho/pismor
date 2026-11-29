@@ -93,7 +93,7 @@ def test_no_conflict_mark_helper_copies():
     hits = _hits(_OLD_MARK_HELPERS)
     assert hits == {}, f"标记集合的解析/改写只能有 core.conflict_marks 一份: {hits}"
 
-# 复核判定的编排只允许在 serving/review_flow.py：两个入口不得各自拼事务。
+# 复核判定的编排只允许在 serving/review_flow.py：入口不得各自拼事务。
 _REVIEW_CALL = re.compile(r"\bapply_review_decision\s*\(", re.I)
 
 

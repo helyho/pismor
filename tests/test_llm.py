@@ -12,7 +12,7 @@ from pismor.core.config import LLMSettings
 
 @respx.mock
 def test_chat_json_parses_content():
-    route = respx.post("https://llm.test/v1/chat/completions").respond(
+    respx.post("https://llm.test/v1/chat/completions").respond(
         json={"choices": [{"message": {"content": '{"ok": true}'}}]})
     client = LLMClient(LLMSettings(endpoint="https://llm.test/v1", model="m", api_key_env="TEST_KEY"))
     out = client.chat_json("sys", "user", {"name": "s", "schema": {}})

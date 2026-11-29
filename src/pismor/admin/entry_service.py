@@ -162,7 +162,7 @@ def check_content(
 
 def check_safety(
     taxonomy, dimension: str, topic: str,
-    summary: str, body: str, quote: str,
+    summary: str, body: str, quote: str, *, scan_quote: bool = True,
 ) -> tuple[list[FieldError], list[str], float]:
     """安全规则校验，返回 (errors, warnings, cap)，cap = sensitive_cap(...) or 1.0。
 
@@ -174,7 +174,9 @@ def check_safety(
     errors: list[FieldError] = []
     warnings: list[str] = []
 
-    if scan_instruction(f"{body}\n{quote}\n{summary}"):
+    # 编辑不改 quote，但存量 quote 可能已含历史文本：指令扫描只看本次可改的字段
+    scanned = f"{body}\n{quote}\n{summary}" if scan_quote else f"{body}\n{summary}"
+    if scan_instruction(scanned):
         errors.append(FieldError(
             "body", "instruction_detected", "内容包含指令注入意图，拒绝保存"))
     cap = sensitive_cap(taxonomy, dimension, topic)
@@ -295,6 +297,7 @@ def check_entry_edit(
     max_body_chars: int = 200,
 ) -> dict:
     errors: list[str] = []
+    codes: list[str] = []
     warnings: list[str] = []
     conflicts: list[dict] = []
 
@@ -306,6 +309,7 @@ def check_entry_edit(
         return {
             "ok": False,
             "errors": ["条目不存在或已被删除"],
+            "codes": ["not_found"],
             "warnings": [],
             "conflicts": [],
         }
@@ -313,6 +317,7 @@ def check_entry_edit(
         return {
             "ok": False,
             "errors": ["用户已删除，恢复后才能编辑条目"],
+            "codes": ["user_deleted"],
             "warnings": [],
             "conflicts": [],
         }
@@ -324,16 +329,40 @@ def check_entry_edit(
 
     if status not in STATUSES:
         errors.append(f"未知状态: {status}")
-    # 组装校验原语；编辑无 quote（None 跳过），词表外/停用仅警告（编辑兼容），
+        codes.append("unknown_status")
+    # 组装校验原语；编辑无 quote 输入（None 跳过），词表外/停用仅警告（编辑兼容），
     # FieldError 的 message 即面向用户的既有文案
-    errors.extend(fe.message for fe in check_content(
+    content_errors = check_content(
         summary, body, None, confidence, max_body=max(200, max_body_chars),
-    ))
+    )
+    errors.extend(fe.message for fe in content_errors)
+    codes.extend(fe.code for fe in content_errors)
     new_topic, topic_errors, topic_warnings = check_taxonomy(
         taxonomy, new_dimension, new_topic, allow_foreign=True,
     )
     errors.extend(fe.message for fe in topic_errors)
+    codes.extend(fe.code for fe in topic_errors)
     warnings.extend(topic_warnings)
+    # 安全规则与创建同源（审查 #7）：编辑改正文同样可能写入敏感细节/注入指令。
+    # taboo 维度取该条目最近一条来源引文判否定式，其余维度不扫 quote。
+    if new_dimension == "taboo":
+        source_row = conn.execute(
+            "SELECT quote FROM sources WHERE user_source=? AND user_id=? AND entry_id=?"
+            " ORDER BY rowid DESC LIMIT 1",
+            (user_source, user_id, entry_id),
+        ).fetchone()
+        source_quote = (source_row["quote"] or "") if source_row else ""
+    else:
+        source_quote = ""
+    safety_errors, safety_warnings, cap = check_safety(
+        taxonomy, new_dimension, new_topic, summary, body, source_quote,
+        scan_quote=False,
+    )
+    errors.extend(fe.message for fe in safety_errors)
+    codes.extend(fe.code for fe in safety_errors)
+    warnings.extend(safety_warnings)
+    # 敏感主题置信度上限与创建一致；返回实际写入值，避免预检/提交结果不一致
+    confidence = min(confidence, cap)
     if status == "degraded" and not (degraded_reason or "").strip():
         warnings.append("状态为降级但未填写降级原因")
 
@@ -351,10 +380,12 @@ def check_entry_edit(
     return {
         "ok": not errors and not conflicts,
         "errors": errors,
+        "codes": codes,
         "warnings": warnings,
         "conflicts": conflicts,
         # 归一后的 canonical topic：写库必须用它，否则别名主题按原文落盘
         "topic": new_topic,
+        "confidence": confidence,
     }
 
 
@@ -407,6 +438,8 @@ def apply_entry_edit(
 
     new_dimension = (new_dimension or "").strip()
     new_topic = (checked.get("topic") or new_topic or "").strip()
+    # check_entry_edit 已把敏感主题的置信度压到 cap，写库必须用归一值
+    confidence = checked.get("confidence", confidence)
     now = utcnow()
     archived_at = row["archived_at"]
     if status == "archived":
@@ -439,15 +472,21 @@ def apply_entry_edit(
         variant_seq = writer._next_variant_seq(
             conn, user_source, user_id, new_dimension, new_topic, variant)
 
+    # orphan_topic 的 topic_new 是观察区待确认主题：只改正文/摘要时不得静默清空（审查 #8）
+    keep_topic_new = status == "orphan_topic" and new_topic == row["topic"]
     current = conn.execute(
         "UPDATE entries SET dimension=?, topic=?, confidence=?,"
         " status=?, body=?, summary=?, degraded_reason=?, archived_at=?,"
-        " superseded_by=?, topic_new=NULL, variant=?, variant_seq=?, updated_at=?"
+        " superseded_by=?,"
+        " topic_new=CASE WHEN ? THEN topic_new ELSE NULL END,"
+        " variant=?, variant_seq=?, updated_at=?"
         " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
         (
             new_dimension, new_topic, confidence, status,
             body.strip(), summary.strip(), reason,
-            archived_at, superseded_by, variant, variant_seq, now,
+            archived_at, superseded_by,
+            1 if keep_topic_new else 0,
+            variant, variant_seq, now,
             user_source, user_id, entry_id, expected_version,
         ),
     )
@@ -456,6 +495,14 @@ def apply_entry_edit(
             "ok": False, "errors": ["条目已变化，请刷新后重试"], "warnings": [],
             "conflicts": [], "stale": True, "id": None, "updated_at": None,
         }
+
+    if row["status"] == "archived" and status != "archived":
+        # 取消归档：其他行的 superseded_by 指向本行会让它们永远像"被取代"（审查 #12）
+        conn.execute(
+            "UPDATE entries SET superseded_by=NULL, updated_at=?"
+            " WHERE user_source=? AND user_id=? AND superseded_by=? AND id<>?",
+            (now, user_source, user_id, entry_id, entry_id),
+        )
 
     # 同键全部变体跟随改键，seq 按目标 MAX+1 重排；id 稳定，引用无需迁移
     writer.rekey_topic(

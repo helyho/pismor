@@ -31,6 +31,8 @@ const statusLabels: Record<string, string> = {
 
 const cascaded = computed(() => props.preview?.cascaded ?? [])
 const total = computed(() => props.preview?.total ?? 1)
+const recallUnlocked = computed(() => props.preview?.recall_unlocked ?? [])
+const impacts = computed(() => props.preview?.impacts ?? null)
 
 function statusLabel(value: string): string {
   return statusLabels[value] ?? value
@@ -61,6 +63,14 @@ function excerpt(text: string): string {
       <el-alert
         title="物理删除，不可恢复。"
         type="error"
+        :closable="false"
+        show-icon
+        class="delete-alert"
+      />
+      <el-alert
+        v-if="preview.user_deleted"
+        title="该用户已标记删除。清理残留需 force=true 与权限 memory.purge_tombstoned。"
+        type="warning"
         :closable="false"
         show-icon
         class="delete-alert"
@@ -117,6 +127,37 @@ function excerpt(text: string): string {
             <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
           </el-table-column>
         </el-table>
+      </div>
+
+      <div v-if="recallUnlocked.length" class="delete-cascade">
+        <div class="delete-label">
+          删除后以下 {{ recallUnlocked.length }} 条条目将解除冲突锁定并立即进入召回
+        </div>
+        <el-table :data="recallUnlocked" size="small" border max-height="200">
+          <el-table-column prop="dimension" label="维度" width="110" />
+          <el-table-column prop="topic" label="主题" width="130" />
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">{{ statusLabel(row.status) }}</template>
+          </el-table-column>
+          <el-table-column label="摘要" min-width="200">
+            <template #default="{ row }">{{ excerpt(row.summary) }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <div v-if="impacts" class="delete-cascade">
+        <div class="delete-label">同时删除的关联数据</div>
+        <el-descriptions :column="3" border size="small">
+          <el-descriptions-item label="条目">{{ impacts.entries }}</el-descriptions-item>
+          <el-descriptions-item label="来源">{{ impacts.sources }}</el-descriptions-item>
+          <el-descriptions-item label="复核记录">
+            {{ impacts.review_history }}
+          </el-descriptions-item>
+          <el-descriptions-item label="向量">{{ impacts.embeddings }}</el-descriptions-item>
+          <el-descriptions-item label="待澄清">
+            {{ impacts.pending_clarifications }}
+          </el-descriptions-item>
+        </el-descriptions>
       </div>
 
       <p class="delete-hint">取消则不会删除任何条目。</p>

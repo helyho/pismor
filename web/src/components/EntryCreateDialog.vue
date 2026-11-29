@@ -50,6 +50,22 @@ const existing = ref<EntryConflictRow | null>(null)
 const isConflict = ref(false) // 409：保留表单，展示 existing 摘要 + 跳编辑
 const isServerError = ref(false) // 503：保留表单，可重试
 
+// validate-create 的落库预测（审查 #5）：降级状态 / 敏感主题置信度上限
+const prediction = computed(() => {
+  const v = validate.value
+  if (!v) return ''
+  const parts: string[] = []
+  if (v.predicted_status === 'degraded') {
+    parts.push('预计以 degraded（降级）状态落库：与既有条目存在冲突')
+  } else if (v.ok) {
+    parts.push('预计以 active 状态落库')
+  }
+  if (v.confidence != null && v.confidence < form.value.confidence) {
+    parts.push(`敏感主题：置信度将被限制为 ${v.confidence}`)
+  }
+  return parts.join('；')
+})
+
 const locked = computed(() => Boolean(props.target?.user_source || props.target?.user_id))
 
 function emptyForm(): EntryCreatePayload {
@@ -94,6 +110,19 @@ const panelWarnings = computed<string[] | null>(() => {
 const panelConflicts = computed<EntryConflictRow[] | null>(() => {
   if (validate.value) return validate.value.conflicts
   return null
+})
+
+// 预检预测的实际落库结果：降级状态 / 敏感主题的置信度上限（审查 #5）
+const predictedNote = computed<string>(() => {
+  const v = validate.value
+  if (!v) return ''
+  if (v.predicted_status === 'degraded') {
+    return `预检：提交后会以「降级」状态保存，置信度 ${v.confidence ?? ''}`
+  }
+  if (v.confidence != null && v.confidence < form.value.confidence) {
+    return `该主题为敏感主题，置信度将限制为 ${v.confidence}`
+  }
+  return ''
 })
 
 // validate ok=false 且无字段错误但同键冲突：保存必然被拒，需明确提示
@@ -192,7 +221,11 @@ async function checkCreate(): Promise<void> {
   resetFeedback()
   try {
     validate.value = await validateCreateEntry(form.value)
-    if (validate.value.ok) ElMessage.success('本地检查通过；同键冲突保存时还会再次校验')
+    if (validate.value.predicted_status === 'degraded') {
+      ElMessage.warning('预检：提交后会以降级状态保存')
+    } else if (validate.value.ok) {
+      ElMessage.success('本地检查通过；同键冲突保存时还会再次校验')
+    }
   } catch (error) {
     applyHttpError(error)
   } finally {
@@ -308,6 +341,24 @@ watch(
         <el-alert
           v-if="keyConflict"
           title="同键记忆已存在，保存将被拒绝"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="create-alert"
+        />
+
+        <el-alert
+          v-if="prediction"
+          :title="prediction"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="create-alert"
+        />
+
+        <el-alert
+          v-if="predictedNote"
+          :title="predictedNote"
           type="warning"
           :closable="false"
           show-icon

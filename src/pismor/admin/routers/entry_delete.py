@@ -44,9 +44,14 @@ def delete_entry(
     entry_id: str,
     cascade: bool = True,
     expected_version: str | None = None,
+    force: bool = False,
     principal=Depends(require("memory.delete")),
 ):
     settings = get_settings(request)
+    # 清理已删除用户的残留是高风险操作：默认与公开删除一致 410，需显式 force + 独立权限
+    if force and not principal.has("memory.purge_tombstoned"):
+        raise HTTPException(
+            status_code=403, detail="missing capability: memory.purge_tombstoned")
     # 预览与执行同一事务：避免两次查询之间级联集合变化（expected_cascaded 再兜底）
     with closing(get_conn(settings.db_path)) as conn, conn:
         preview = preview_entry_delete(
@@ -58,6 +63,11 @@ def delete_entry(
         )
         if preview is None:
             raise HTTPException(status_code=404, detail="entry not found")
+        if preview["user_deleted"] and not force:
+            raise HTTPException(
+                status_code=410,
+                detail={"errors": ["用户已删除；清理残留需 force=true"]},
+            )
         if (expected_version is not None
                 and preview["target"]["updated_at"] != expected_version):
             raise HTTPException(
@@ -92,6 +102,7 @@ def delete_entry(
                 "status": preview["target"]["status"],
                 "cascade": cascade,
                 "deleted_ids": deleted,
+                "force": force,
             },
         )
     return {"deleted": deleted}

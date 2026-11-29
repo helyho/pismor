@@ -96,3 +96,38 @@ def test_run_links_revive_threshold_to_auto_min(conn, settings, taxonomy, monkey
     tuned = replace(settings, gate=replace(settings.gate, auto_min=0.6))
     runner._run(conn, tuned, event(), taxonomy, None, None)
     assert captured["revive_min_confidence"] == 0.6
+
+
+# ---- 审查 #3：上报 ts 钳制（未来 5 分钟 / 过去 365 天）----
+
+def _ref_now():
+    from datetime import datetime, timezone
+    return datetime(2026, 11, 24, 10, 0, tzinfo=timezone.utc)
+
+
+def test_safe_event_time_clamps_future_ts():
+    now = _ref_now()
+    assert runner._safe_event_time("2030-01-01T00:00:00+00:00", now) == \
+        now.isoformat(timespec="microseconds")
+
+
+def test_safe_event_time_clamps_ancient_ts():
+    now = _ref_now()
+    assert runner._safe_event_time("2000-01-01T00:00:00+00:00", now) == \
+        now.isoformat(timespec="microseconds")
+
+
+def test_safe_event_time_keeps_valid_ts():
+    now = _ref_now()
+    raw = "2026-11-24T09:00:00+08:00"
+    assert runner._safe_event_time(raw, now) == raw
+
+
+def test_safe_event_time_falls_back_when_missing_or_invalid():
+    now = _ref_now()
+    expected = now.isoformat(timespec="microseconds")
+    assert runner._safe_event_time(None, now) == expected
+    assert runner._safe_event_time("", now) == expected
+    assert runner._safe_event_time("not-a-time", now) == expected
+    # 无时区无法与服务器时间比较：不猜 UTC，一律回落
+    assert runner._safe_event_time("2026-11-24T10:00:00", now) == expected

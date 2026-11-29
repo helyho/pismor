@@ -1,6 +1,6 @@
 """复核判定的用例编排：向量预计算 → 事务内判定 → 提交后别名落盘。
 
-公开 API 与管理端只负责协议、鉴权与审计；这三步的顺序契约在这里唯一实现。
+管理端只负责协议、鉴权与审计；这三步的顺序契约在这里唯一实现。
 """
 import logging
 from dataclasses import dataclass
@@ -16,7 +16,7 @@ logger = logging.getLogger("mem.serving.review_flow")
 
 @dataclass(frozen=True)
 class DecisionRequest:
-    """一次复核判定的请求值；两个入口的 schema 都能映射到它。"""
+    """一次复核判定的请求值；管理端 schema 映射到它。"""
 
     user_source: str
     user_id: str

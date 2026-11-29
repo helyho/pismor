@@ -8,8 +8,6 @@ BM25 语义：sqlite bm25() 返回负值，越小越相关 → ORDER BY bm25(mem
 """
 import sqlite3
 
-from pismor.core import tokenizer
-
 
 def match_expr(tokens: list[str]) -> str:
     """token 列表 → FTS5 OR 前缀查询串（任一命中即候选，对齐旧 LIKE OR 语义）。

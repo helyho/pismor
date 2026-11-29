@@ -88,8 +88,8 @@ curl -s -X POST http://127.0.0.1:8300/events -H 'Content-Type: application/json'
 # 2. 管线是后台任务，稍候装配记忆包（budget 为注入预算，单位约为 token）
 curl -s "http://127.0.0.1:8300/memory/chat_demo/u_001?budget=2000&query=写脚本"
 
-# 3. 低置信候选在复核队列，人工判定
-curl -s http://127.0.0.1:8300/review/queue
+# 3. 低置信候选在复核队列，人工判定（仅管理后台提供）
+curl -s http://127.0.0.1:8300/admin/api/review/queue
 ```
 
 ## API 一览
@@ -98,8 +98,7 @@ curl -s http://127.0.0.1:8300/review/queue
 |---|---|
 | `POST /events` | 上报 conversation/text 事件，校验去重后 202，管线后台执行 |
 | `GET /memory/{source}/{native_id}` | 装配记忆包，永不 5xx（降级链） |
-| `GET /review/queue` | 复核队列：pending_review 行 + 未消解矛盾双存行 |
-| `POST /review/{user_source}/{user_id}/{entry_id}/decision` | 复核处理结果 confirm/remove/fix |
+| `GET/POST /admin/api/review/*` | 复核队列与判定（confirm/remove/fix），仅管理后台提供，公开 API 不暴露 |
 | `DELETE /memory/{source}/{native_id}` | 删除权：软删除，写 tombstone；记忆数据保留，可恢复 |
 | `DELETE /memory/{source}/{native_id}/entries/{entry_id}` | 条目级物理删除，默认级联同键 conflict 副本，不可恢复 |
 | `GET /healthz` | 存活 + SQLite 连通（库错误 → 503） |
@@ -145,10 +144,13 @@ text 事件（显式提交的素材，跳过触发分级直通抽取；`content`
 ### 复核判定
 
 ```bash
-# entry_id 是条目稳定行键（32 字符 hex），不是维度/主题拼接值
-curl -s -X POST "http://127.0.0.1:8300/review/chat_demo/u_001/9f1c2d3e4b5a6789012345678abcdef0/decision" \
+# 仅管理后台提供；entry_id 是条目稳定行键（32 字符 hex），不是维度/主题拼接值
+curl -s -X POST "http://127.0.0.1:8300/admin/api/review/decision" \
   -H 'Content-Type: application/json' \
-  -d '{"decision": "confirm", "entry_version": "2026-11-24T10:05:00+00:00", "note": "确认"}'
+  -d '{"user_source": "chat_demo", "user_id": "u_001",
+       "entry_id": "9f1c2d3e4b5a6789012345678abcdef0",
+       "decision": "confirm", "entry_version": "2026-11-24T10:05:00+00:00",
+       "note": "确认"}'
 ```
 
 - `decision`：`confirm`（确认保留，orphan 行转观察区）、`remove`（移除）、`fix`（只覆盖 `body`/`summary`，不自动确认、不改状态、不清冲突）

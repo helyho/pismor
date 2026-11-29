@@ -144,9 +144,14 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
     @app.post("/events")
     def post_events(event: dict, background: BackgroundTasks):
         s = settings_store.current()
+        # 预检先于 pydantic：未归一的键（' u1 '）会绕过墓碑，必须与入库口径一致（审查 #1）
+        source = str(event.get("source") or "").strip()
+        user_ref = str(event.get("user_ref") or "").strip()
+        if not source or not user_ref:
+            return JSONResponse(
+                {"detail": "source and user_ref must be non-empty"}, status_code=422)
         with closing(get_conn(s.db_path)) as conn:
-            if is_tombstoned(conn, str(event.get("source") or ""),
-                             str(event.get("user_ref") or "")):
+            if is_tombstoned(conn, source, user_ref):
                 return JSONResponse({"detail": "memory deleted"}, status_code=410)
             try:
                 ok, ack = intake.intake_event(

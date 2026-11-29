@@ -108,7 +108,11 @@ def test_preview_lists_cascade_by_dimension_and_topic(tmp_path):
     assert body["target"]["id"] == "preference_style"
     assert [row["id"] for row in body["cascaded"]] == ["conflict_style"]
     assert body["total"] == 2
-    assert body["warnings"] == []
+    # fact_tone 的 conflict_with 指向被删目标：删除后它会立刻进入召回（审查 #14）
+    assert body["warnings"] == [
+        "删除后 1 条条目的冲突标记将解除，这些条目会立即进入召回。"]
+    assert [row["id"] for row in body["recall_unlocked"]] == ["fact_tone"]
+    assert body["impacts"]["entries"] == 2
 
 
 def test_preview_warns_taboo(tmp_path):
@@ -286,3 +290,115 @@ def test_delete_taboo_refreshes_merge_task(tmp_path):
         assert task["taboo_count"] == 0
         assert task["status"] == "dismissed"
         assert task["proposal_json"] is None
+
+
+def test_preview_no_recall_warning_without_dependents(tmp_path):
+    """无其他行引用被删 id 时不产生可召回警告（审查 #14 反例）。"""
+    _app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn, "lonely_style")
+        conn.commit()
+
+    res = client.get("/admin/api/entries/delete-preview", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": "lonely_style",
+    })
+    assert res.status_code == 200
+    body = res.json()
+    assert body["recall_unlocked"] == []
+    assert body["warnings"] == []
+
+
+def test_preview_reports_all_related_counts(tmp_path):
+    """预览影响面含 sources/review_history/clarifications，不只 entries（审查 #15）。"""
+    _app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _seed(conn)
+
+    res = client.get("/admin/api/entries/delete-preview", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": "preference_style",
+    })
+    impacts = res.json()["impacts"]
+    assert impacts["entries"] == 2
+    assert impacts["sources"] == 1
+    assert impacts["review_history"] == 1
+    assert impacts["pending_clarifications"] == 1
+    assert impacts["embeddings"] == 0
+
+
+def _tombstone(conn, user_source="webchat", user_id="u1"):
+    conn.execute(
+        "INSERT INTO tombstones (user_source,user_id,deleted_at,requested_by)"
+        " VALUES (?,?,?,'api')",
+        (user_source, user_id, VERSION),
+    )
+    conn.commit()
+
+
+def test_admin_delete_tombstoned_user_is_410_by_default(tmp_path):
+    """已删除用户的残留：admin 默认拒绝，与公开删除口径一致（审查 #16）。"""
+    _app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _seed(conn)
+        _tombstone(conn)
+
+    res = client.delete("/admin/api/entries", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": "preference_style",
+    })
+    assert res.status_code == 410
+    with closing(get_conn(db_path)) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM entries WHERE id='preference_style'"
+        ).fetchone()[0] == 1
+
+
+def test_admin_delete_tombstoned_user_force_succeeds(tmp_path):
+    """force=true 走保留权限 memory.purge_tombstoned，并留痕 force。"""
+    _app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _seed(conn)
+        _tombstone(conn)
+
+    res = client.delete("/admin/api/entries", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": "preference_style",
+        "force": "true",
+    })
+    assert res.status_code == 200
+    assert sorted(res.json()["deleted"]) == ["conflict_style", "preference_style"]
+    with closing(get_conn(db_path)) as conn:
+        audit = conn.execute(
+            "SELECT detail FROM admin_audit WHERE action='entry.delete'"
+        ).fetchone()
+        assert json.loads(audit["detail"])["force"] is True
+
+
+def test_preview_reports_user_deleted(tmp_path):
+    _app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _seed(conn)
+        _tombstone(conn)
+
+    res = client.get("/admin/api/entries/delete-preview", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": "preference_style",
+    })
+    assert res.status_code == 200
+    assert res.json()["user_deleted"] is True
+
+
+def test_delete_bumps_updated_at_of_cleared_counterparts(tmp_path):
+    """清理 conflict_with / superseded_by 必须 bump updated_at，避免绕过 CAS（审查 #17）。"""
+    _app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _seed(conn)
+
+    res = client.delete("/admin/api/entries", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": "preference_style",
+    })
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute(
+            "SELECT conflict_with, superseded_by, updated_at FROM entries"
+            " WHERE id='fact_tone'"
+        ).fetchone()
+        assert row["conflict_with"] is None
+        assert row["superseded_by"] is None
+        assert row["updated_at"] != VERSION

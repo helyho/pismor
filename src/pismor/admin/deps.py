@@ -14,6 +14,8 @@ CAPABILITIES = frozenset({
     "memory.read",
     "memory.write",
     "memory.delete",
+    # 已删除用户（tombstone）残留条目的强制清理：默认路径 410，只有显式 force 才查此权限
+    "memory.purge_tombstoned",
     "system.read",
     "taxonomy.read",
     "taxonomy.write",

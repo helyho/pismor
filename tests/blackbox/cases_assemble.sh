@@ -13,8 +13,8 @@ t9() {
   case_pass
 }
 # T10 taboo 入包（LLM）：taxonomy 回归样例，taboo 排包首位
-# schema v2 起条目 id 为 32 位哈希（variant keys），不再带 dimension_topic 前缀；
-# 维度只能从库里按 dimension 查 id，再断言该 id 在包内且位于首位。
+# 响应条目只有 {id,text,confidence,status}；id 是稳定行键（32 位哈希），
+# 维度只能从库里按 dimension 查 id，再断言该 id 在包内（及置顶）。
 t10() {
   need_llm || return 2
   local ev eid; ev=$(next_event_id t9e)
@@ -95,7 +95,7 @@ t13() {
   http GET "/memory/bb/t12u?query=python"
   expect_status 200 || return 1
   expect_json '.entries | length > 0' 'true' || return 1
-  # 命中条目正文（.text）而非哈希 id：id 不带维度/主题语义，用正文才能验证召回确为内容相关
+  # 命中条目正文（.text）而非 id——id 形如 preference_lang 会自命中"lang"造成同义反复
   expect_json '[.entries[] | select(.text | test("python"; "i"))] | length > 0' 'true' \
     || { case_fail "query=python 未召回正文含 Python 的条目"; }
   case_pass

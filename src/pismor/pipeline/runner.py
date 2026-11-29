@@ -15,7 +15,7 @@
 """
 import logging
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pismor.core import conflict_marks
 from pismor.core.lifecycle import (
@@ -34,9 +34,37 @@ from pismor.core.taxonomy import load_taxonomy
 
 logger = logging.getLogger("mem.pipeline")
 
+# 上报方时间戳只作事件时间：与服务器偏离过大时回落服务器时间。未来 ts 会让
+# julianday(updated_at)/last_reinforced_at 永远大于 now，条目永不归档、永不衰减（审查 #3）。
+_TS_MAX_FUTURE = timedelta(minutes=5)
+_TS_MAX_PAST = timedelta(days=365)
+
 _PENDING_COLS = ("user_source,user_id,dimension,topic,id,variant,variant_seq,confidence,"
                  "status,body,summary,created_at,updated_at,last_reinforced_at,degraded_reason,"
                  "superseded_by,topic_new,conflict_with,reinforcements,archived_at")
+
+
+class TombstonedSkip(Exception):
+    """管线执行前发现用户已删除：撤销 seen 标记，恢复后可用同一 event_id 重放（审查 #2）。"""
+
+
+def _safe_event_time(raw, now: datetime) -> str:
+    """把上报 ts 钳制到 [now-365d, now+5min]；缺失/畸形/无时区/超范围一律用服务器时间。"""
+    fallback = now.isoformat(timespec="microseconds")
+    if not raw:
+        return fallback
+    try:
+        parsed = datetime.fromisoformat(str(raw))
+    except (TypeError, ValueError):
+        return fallback
+    if parsed.tzinfo is None:
+        # 无时区无法与服务器时间比较：不猜 UTC，直接回落（与入口 schema 口径一致）
+        logger.warning("event ts %r has no timezone; using server time", raw)
+        return fallback
+    if parsed > now + _TS_MAX_FUTURE or parsed < now - _TS_MAX_PAST:
+        logger.warning("event ts %r out of range; clamped to server time", raw)
+        return fallback
+    return str(raw)
 
 
 def run_pipeline(conn, settings: Settings, event: dict, *, taxonomy=None, llm=None,
@@ -51,6 +79,12 @@ def run_pipeline(conn, settings: Settings, event: dict, *, taxonomy=None, llm=No
         if embedder is None:
             embedder = Embedder(settings.embedding) if settings.embedding.enabled else None
         _run(conn, settings, event, taxonomy, llm, embedder)
+    except TombstonedSkip as exc:
+        # 刻意跳过与失败同等处理：撤销 seen，恢复用户后同一 event_id 可重放，
+        # 否则事件被永久吞掉（审查 #2；docs/Integration.md 3.3）
+        _forget_event(conn, event)
+        logger.info("pipeline skip for deleted user: %s", exc)
+        return False
     except Exception:  # 后台任务兜底：失败只留日志，不冒泡到上报方
         logger.exception("pipeline failed for event %s", event.get("event_id"))
         _forget_event(conn, event)
@@ -70,12 +104,14 @@ def _forget_event(conn, event):
 
 
 def _run(conn, settings: Settings, event, taxonomy, llm, embedder) -> None:
-    us, uid = event["source"], event["user_ref"]
+    us = str(event["source"]).strip()
+    uid = str(event["user_ref"]).strip()
+    # 管线被直接调用（非 api）时也保持与 intake 同口径
+    event["source"], event["user_ref"] = us, uid
     if is_tombstoned(conn, us, uid):
         # 删除权（spec §16#4）：tombstone 为永久口径——删除后不再收集新记忆条目，也不调 LLM
-        logger.info("pipeline skip for deleted user %s/%s", us, uid)
-        return
-    now = event.get("ts") or datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        raise TombstonedSkip(f"{us}/{uid}")
+    now = _safe_event_time(event.get("ts"), datetime.now(timezone.utc))
     ev = normalize(event)
     origin_type = ev.event_type
     origin_ref = event.get("origin_ref") or event.get("event_id") or canonical_hash(event)

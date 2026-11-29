@@ -1,4 +1,5 @@
 """跨用户条目检索与编辑。"""
+import hashlib
 import logging
 import sqlite3
 from contextlib import closing
@@ -18,7 +19,9 @@ from pismor.admin.entry_service import (
     apply_entry_edit,
     check_entry_create,
     check_entry_edit,
+    check_safety,
     create_entry,
+    find_near_taboo,
 )
 from pismor.admin.queries.entries import get_entry_facets, list_entries
 from pismor.admin.queries.review import get_entry_detail
@@ -36,7 +39,7 @@ from pismor.admin.schemas import (
 from pismor.core.db import get_conn
 from pismor.core.keys import display_key
 from pismor.pipeline import writer
-from pismor.pipeline.resolver import LlmUnavailable, neighbor_candidates
+from pismor.pipeline.resolver import LlmUnavailable, neighbor_candidates, neighbor_conflict
 
 
 logger = logging.getLogger("mem.admin.entries")
@@ -148,7 +151,7 @@ def edit_entry(
     with closing(get_conn(settings.db_path)) as conn:
         # 向量在写事务外预计算（writer 的既有原则：网络 IO 不持有 WAL 写锁）
         current = conn.execute(
-            "SELECT body FROM entries WHERE user_source=? AND user_id=? AND id=?",
+            "SELECT summary, body FROM entries WHERE user_source=? AND user_id=? AND id=?",
             (payload.user_source, payload.user_id, payload.entry_id),
         ).fetchone()
         body_changed = current is not None and payload.body.strip() != current["body"]
@@ -178,6 +181,7 @@ def edit_entry(
                     status_code=status_code,
                     detail={
                         "errors": result["errors"],
+                        "codes": result.get("codes", []),
                         "warnings": result["warnings"],
                         "conflicts": result["conflicts"],
                     },
@@ -193,6 +197,16 @@ def edit_entry(
                     "status": payload.status,
                     "dimension": payload.new_dimension,
                     "topic": payload.new_topic,
+                    # 审计必须能回答"改了什么"：只记 key/status 无法追溯正文（审查 #10）
+                    "changed_fields": _changed_fields(current, payload),
+                    "before": {
+                        "summary": current["summary"] if current is not None else None,
+                        "body_sha256": _sha256(current["body"]) if current is not None else None,
+                    },
+                    "after": {
+                        "summary": payload.summary.strip(),
+                        "body_sha256": _sha256(payload.body.strip()),
+                    },
                 },
             )
             return {
@@ -201,6 +215,21 @@ def edit_entry(
                 "updated_at": result["updated_at"],
                 "warnings": result["warnings"],
             }
+
+
+def _sha256(text: str | None) -> str | None:
+    return None if text is None else hashlib.sha256(text.encode()).hexdigest()
+
+
+def _changed_fields(current, payload: EntryEditIn) -> list[str]:
+    if current is None:
+        return []
+    changed = []
+    if (current["summary"] or "") != payload.summary.strip():
+        changed.append("summary")
+    if (current["body"] or "") != payload.body.strip():
+        changed.append("body")
+    return changed
 
 
 def _audit_rejected(conn, principal, payload, reason: str, target: str) -> None:
@@ -254,10 +283,39 @@ def validate_create(
             max_body_chars=settings.pipeline.max_body_chars,
         )
         warnings = list(checked.warnings)
-        if checked.ok and neighbor_candidates(
-                conn, payload.user_source, payload.user_id, payload.dimension
-        ) and llm is None:
-            warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")
+        # 敏感主题的置信度会被创建路径压到 cap，预检必须返回同一结果（审查 #5）
+        _, _, cap = check_safety(
+            taxonomy, payload.dimension, checked.normalized_topic,
+            payload.summary, payload.body, payload.quote,
+        )
+        confidence = min(payload.confidence, cap)
+        predicted_status = None
+        if checked.ok and not checked.conflicts:
+            # 冲突决策链与 create_entry 同源：near-taboo 恒胜，其次语义互斥
+            if find_near_taboo(
+                    conn, payload.user_source, payload.user_id,
+                    payload.dimension, checked.normalized_topic):
+                predicted_status = "degraded"
+            elif neighbor_candidates(
+                    conn, payload.user_source, payload.user_id, payload.dimension):
+                if llm is None:
+                    warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")
+                else:
+                    candidate = {
+                        "dimension": payload.dimension,
+                        "topic": checked.normalized_topic,
+                        "summary": payload.summary,
+                        "body": payload.body,
+                        "quote": payload.quote,
+                    }
+                    try:
+                        hit = neighbor_conflict(
+                            conn, payload.user_source, payload.user_id, candidate, llm)
+                    except LlmUnavailable:
+                        hit = None
+                        warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")
+                    if hit:
+                        predicted_status = "degraded"
         return {
             # 与编辑校验同语义：ok = 无字段错误且无同键冲突（conflicts 由前端展示）
             "ok": checked.ok and not checked.conflicts,
@@ -265,6 +323,8 @@ def validate_create(
             "errors": _field_errors(checked.errors),
             "warnings": warnings,
             "conflicts": checked.conflicts,
+            "predicted_status": predicted_status,
+            "confidence": confidence,
         }
 
 

@@ -1,6 +1,4 @@
 """mem_fts（BM25 词法影子索引）测试：触发器同步 / BM25 排序 / 分词器同源与切换重建。"""
-import sqlite3
-
 import pytest
 
 from pismor.core import fts, tokenizer

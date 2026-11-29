@@ -8,11 +8,85 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from pismor.core import conflict_marks
+from pismor.core.lifecycle import is_tombstoned
 from pismor.serving.merge_task import taboo_count
 
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _related_counts(conn, user_source: str, user_id: str, entry_ids: list[str]) -> dict:
+    """预览：连带删除的附属数据行数（审查 #15：total 只算 entries 会低估影响）。"""
+    if not entry_ids:
+        return {"entries": 0, "sources": 0, "review_history": 0,
+                "embeddings": 0, "pending_clarifications": 0}
+    placeholders = ",".join("?" * len(entry_ids))
+
+    def count(table: str) -> int:
+        return conn.execute(
+            f"SELECT COUNT(*) AS n FROM {table}"
+            f" WHERE user_source=? AND user_id=? AND entry_id IN ({placeholders})",
+            (user_source, user_id, *entry_ids),
+        ).fetchone()["n"]
+
+    embeddings = 0
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'"
+    ).fetchone():
+        embeddings = conn.execute(
+            f"SELECT COUNT(*) AS n FROM embeddings WHERE entry_id IN ({placeholders})",
+            tuple(entry_ids),
+        ).fetchone()["n"]
+
+    deleted = {str(i) for i in entry_ids}
+    clarifications = 0
+    for row in conn.execute(
+        "SELECT conflicting_ids FROM pending_clarifications"
+        " WHERE user_source=? AND user_id=?",
+        (user_source, user_id),
+    ):
+        ids = conflict_marks.decode_or_empty(row["conflicting_ids"])
+        if any(str(i) in deleted for i in ids):
+            clarifications += 1
+
+    return {
+        "entries": len(entry_ids),
+        "sources": count("sources"),
+        "review_history": count("review_history"),
+        "embeddings": embeddings,
+        "pending_clarifications": clarifications,
+    }
+
+
+def _recall_unlocked(conn, user_source: str, user_id: str,
+                     entry_ids: list[str]) -> list[dict]:
+    """删除后 conflict_with 变空且仍存活的行：会立刻进入召回（审查 #14）。
+
+    settled 口径（status active/degraded + conflict_with 为空）在删除冲突副本的
+    瞬间成立，预览/确认框必须提前说明这一后果。
+    """
+    deleted = {str(i) for i in entry_ids}
+    out = []
+    for row in conn.execute(
+        "SELECT id, dimension, topic, status, summary, conflict_with FROM entries"
+        " WHERE user_source=? AND user_id=? AND conflict_with IS NOT NULL",
+        (user_source, user_id),
+    ):
+        if row["id"] in deleted:
+            continue
+        remaining = conflict_marks.remove(row["conflict_with"], deleted)
+        if remaining == row["conflict_with"]:
+            continue
+        if not conflict_marks.decode(remaining) and row["status"] in ("active", "degraded"):
+            out.append({
+                "id": row["id"],
+                "dimension": row["dimension"],
+                "topic": row["topic"],
+                "status": row["status"],
+                "summary": row["summary"],
+            })
+    return out
 
 
 def preview_entry_delete(
@@ -47,6 +121,14 @@ def preview_entry_delete(
     elif row["dimension"] == "identity":
         warnings.append("该条属于 identity（身份）维度，删除后该用户的必带约束立即失效。")
 
+    preview_ids = [row["id"], *[c["id"] for c in cascaded]]
+    recall_unlocked = _recall_unlocked(conn, user_source, user_id, preview_ids)
+    if recall_unlocked:
+        warnings.append(
+            f"删除后 {len(recall_unlocked)} 条条目的冲突标记将解除，这些条目会立即进入召回。")
+    impacts = _related_counts(conn, user_source, user_id, preview_ids)
+    user_deleted = is_tombstoned(conn, user_source, user_id)
+
     return {
         "target": {
             "id": row["id"],
@@ -61,6 +143,9 @@ def preview_entry_delete(
         "cascaded": cascaded,
         "total": 1 + len(cascaded),
         "warnings": warnings,
+        "recall_unlocked": recall_unlocked,
+        "impacts": impacts,
+        "user_deleted": user_deleted,
     }
 
 
@@ -133,6 +218,7 @@ def purge_entry(
         )
     deleted_ids = [entry_id, *cascaded_ids]
 
+    now = _utcnow()
     for deleted_id in deleted_ids:
         conn.execute(
             "DELETE FROM sources WHERE user_source=? AND user_id=? AND entry_id=?",
@@ -142,10 +228,11 @@ def purge_entry(
             "DELETE FROM review_history WHERE user_source=? AND user_id=? AND entry_id=?",
             (user_source, user_id, deleted_id),
         )
+        # bump updated_at：引用被清掉的行虽然内容变了，版本号必须跟着变（审查 #17）
         conn.execute(
-            "UPDATE entries SET superseded_by=NULL"
+            "UPDATE entries SET superseded_by=NULL, updated_at=?"
             " WHERE user_source=? AND user_id=? AND superseded_by=?",
-            (user_source, user_id, deleted_id),
+            (now, user_source, user_id, deleted_id),
         )
     if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'"
@@ -187,7 +274,8 @@ def _drop_clarifications(conn, user_source: str, user_id: str,
 
 def _clear_conflict_marks(conn, user_source: str, user_id: str,
                           deleted_ids: list[str]) -> None:
-    """清掉其他行 conflict_with 中指向被删 id 的标记；不更新 updated_at。"""
+    """清掉其他行 conflict_with 中指向被删 id 的标记；同步 bump updated_at（审查 #17）。"""
+    now = _utcnow()
     deleted = {str(i) for i in deleted_ids}
     rows = conn.execute(
         "SELECT id, conflict_with FROM entries"
@@ -202,8 +290,8 @@ def _clear_conflict_marks(conn, user_source: str, user_id: str,
         if kept == raw:
             continue
         conn.execute(
-            "UPDATE entries SET conflict_with=? WHERE id=?",
-            (kept, row["id"]),
+            "UPDATE entries SET conflict_with=?, updated_at=? WHERE id=?",
+            (kept, now, row["id"]),
         )
 
 

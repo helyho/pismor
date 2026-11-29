@@ -2,7 +2,7 @@ import json
 import sqlite3
 from typing import Annotated
 
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter
 from pismor.core.schemas import ConversationEvent, EventIn, resolve_event_id
 
 adapter = TypeAdapter(EventIn)
@@ -41,6 +41,8 @@ def intake_event(conn, event: dict, *, max_content_chars: int = 8192,
     # 归一化回写：管线消费的是原始 dict，不能依赖 pydantic 的 lax 转换与默认值。
     # 否则 "False" 这类字符串在 trigger 里是 truthy，event_type 缺省会被当成 text。
     event["event_type"] = ev.event_type
+    # 键归一后回写：api 的墓碑预检与后台管线都按 strip 后的口径读写（审查 #1）
+    event["source"], event["user_ref"] = ev.source, ev.user_ref
     if isinstance(ev, ConversationEvent):
         event["force_extract"] = ev.force_extract is True
         _check_conversation_limits(

@@ -177,6 +177,7 @@ export interface EntryEditConflict {
 export interface EntryEditCheck {
   ok: boolean
   errors: string[]
+  codes?: string[]
   warnings: string[]
   conflicts: EntryEditConflict[]
 }
@@ -208,11 +209,30 @@ export interface EntryDeleteCascaded {
   updated_at: string
 }
 
+export interface EntryDeleteRecall {
+  id: string
+  dimension: string
+  topic: string
+  status: string
+  summary: string
+}
+
+export interface EntryDeleteImpacts {
+  entries: number
+  sources: number
+  review_history: number
+  embeddings: number
+  pending_clarifications: number
+}
+
 export interface EntryDeletePreview {
   target: EntryDeleteTarget
   cascaded: EntryDeleteCascaded[]
   total: number
   warnings: string[]
+  recall_unlocked: EntryDeleteRecall[]
+  impacts: EntryDeleteImpacts
+  user_deleted: boolean
 }
 
 export interface EntryDeleteResult {
@@ -264,6 +284,8 @@ export interface EntryValidateResult {
   errors: FieldError[]
   warnings: string[]
   conflicts: EntryConflictRow[]
+  predicted_status?: string | null
+  confidence?: number | null
 }
 
 export type TopicMap = Record<string, string[]>

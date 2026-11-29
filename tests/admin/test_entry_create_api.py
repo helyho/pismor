@@ -596,6 +596,35 @@ def test_validate_create_warns_when_llm_unavailable_with_neighbors(tmp_path):
     assert any("提交将被拒绝" in w for w in res.json()["warnings"])
 
 
+def test_validate_create_reports_capped_confidence(tmp_path):
+    """敏感主题的置信度上限在预检阶段就要显示（审查 #5）。"""
+    _app, client, _db = _make_app(tmp_path)
+    res = client.post("/admin/api/entries/validate-create", json=_create_payload(
+        dimension="fact", topic="health", summary="身体状况",
+        body="他近期身体状况一般", quote="最近有点不舒服", confidence=1.0))
+    assert res.status_code == 200, res.text
+    assert res.json()["confidence"] == 0.6
+
+
+def test_validate_create_predicts_degraded_on_neighbor_conflict(tmp_path):
+    """LLM 可用时预检应预示落库状态，而不是只说本地校验通过（审查 #5）。"""
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        vid = _insert_entry(conn, dimension="preference", topic="verbosity", status="active")
+    app.state.llm = ScriptedLLM("neighbor_conflict", {
+        "conflict": True,
+        "conflicting_with": vid,
+        "reason": "与既有偏好互相矛盾",
+    })
+
+    res = client.post("/admin/api/entries/validate-create", json=_create_payload(
+        dimension="taboo", topic="action", quote="别再总结我的发言"))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True
+    assert body["predicted_status"] == "degraded"
+
+
 # ---------------------------------------------------------------------------
 # GET /topics：词表可用主题，排除 disabled_topics
 # ---------------------------------------------------------------------------

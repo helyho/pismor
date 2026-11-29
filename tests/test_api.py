@@ -467,7 +467,6 @@ def test_orphan_candidate_review_confirm_to_observation(client, conn, fake_llm, 
 def test_concurrent_pipeline_and_backup_isolated_connections(conn, fake_llm, embedder_stub,
                                                              fake_settings, taxonomy, tmp_path):
     # I-1：管线任务与备份各持独立连接并发执行，互不踩事务
-    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     fake_llm.by_name["extract_candidates"] = [{"candidates": [dict(EXPLICIT_CAND)]}]

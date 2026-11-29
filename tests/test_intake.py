@@ -156,3 +156,102 @@ def test_total_message_chars_rejected(conn):
     # 边界值放行：总量恰等于上限
     ok, _ = intake_event(conn, _conversation(msgs, event_id="e31"), max_total_chars=900)
     assert ok
+
+
+# ---- 审查 #4：输入边界 / #1：键归一 ----
+
+def test_event_id_max_length_enforced(conn):
+    with pytest.raises(ValidationError):
+        intake_event(conn, dict(CONV, event_id="x" * 257))
+    ok, _ = intake_event(conn, dict(CONV, event_id="x" * 256))
+    assert ok
+
+
+def test_negative_turn_rejected(conn):
+    with pytest.raises(ValidationError):
+        intake_event(conn, dict(CONV, event_id="e40", turn=-1))
+
+
+def _text_event(**overrides):
+    ev = {"source": "docs", "user_ref": "u1", "event_id": "e41",
+          "event_type": "text", "ts": "2026-11-24T09:00:00+08:00", "content": "正文"}
+    ev.update(overrides)
+    return ev
+
+
+def test_text_title_max_length_enforced(conn):
+    with pytest.raises(ValidationError):
+        intake_event(conn, _text_event(title="x" * 201))
+    ok, _ = intake_event(conn, _text_event(title="x" * 200))
+    assert ok
+
+
+def test_text_origin_ref_max_length_enforced(conn):
+    with pytest.raises(ValidationError):
+        intake_event(conn, _text_event(event_id="e42", origin_ref="x" * 513))
+    ok, _ = intake_event(conn, _text_event(event_id="e43", origin_ref="x" * 512))
+    assert ok
+
+
+def test_keys_are_stripped_and_written_back(conn):
+    """上报键与 admin 侧 strip 同口径：落库与回写都用归一值（审查 #1）。"""
+    ev = dict(CONV, event_id="e44", source="  webchat  ", user_ref=" u1 ")
+    ok, _ = intake_event(conn, ev)
+    assert ok
+    assert ev["source"] == "webchat" and ev["user_ref"] == "u1"
+    row = conn.execute("SELECT source FROM events_seen").fetchone()
+    assert row["source"] == "webchat"
+
+
+# ---- 审查修复 #4：字段长度/范围 ----
+
+def test_event_id_too_long_rejected(conn):
+    with pytest.raises(ValidationError):
+        intake_event(conn, dict(CONV, event_id="e" * 257))
+    assert conn.execute("SELECT COUNT(*) c FROM events_seen").fetchone()["c"] == 0
+
+
+def test_event_id_boundary_accepted(conn):
+    ok, _ = intake_event(conn, dict(CONV, event_id="e" * 256))
+    assert ok
+
+
+@pytest.mark.parametrize("turn", [-1, 1_000_001])
+def test_turn_out_of_range_rejected(conn, turn):
+    with pytest.raises(ValidationError):
+        intake_event(conn, dict(CONV, event_id="e40", turn=turn))
+    assert conn.execute("SELECT COUNT(*) c FROM events_seen").fetchone()["c"] == 0
+
+
+def test_text_title_too_long_rejected(conn):
+    ev = {"source": "docs", "user_ref": "u1", "event_id": "e41", "event_type": "text",
+          "ts": "2026-11-24T09:00:00+08:00", "content": "笔记", "title": "t" * 201}
+    with pytest.raises(ValidationError):
+        intake_event(conn, ev)
+    assert conn.execute("SELECT COUNT(*) c FROM events_seen").fetchone()["c"] == 0
+
+
+def test_text_origin_ref_too_long_rejected(conn):
+    ev = {"source": "docs", "user_ref": "u1", "event_id": "e42", "event_type": "text",
+          "ts": "2026-11-24T09:00:00+08:00", "content": "笔记", "origin_ref": "o" * 513}
+    with pytest.raises(ValidationError):
+        intake_event(conn, ev)
+    assert conn.execute("SELECT COUNT(*) c FROM events_seen").fetchone()["c"] == 0
+
+
+def test_text_optional_field_boundaries_accepted(conn):
+    ev = {"source": "docs", "user_ref": "u1", "event_id": "e43", "event_type": "text",
+          "ts": "2026-11-24T09:00:00+08:00", "content": "笔记",
+          "title": "t" * 200, "origin_ref": "o" * 512}
+    ok, _ = intake_event(conn, ev)
+    assert ok
+
+
+def test_padded_keys_normalized_on_intake(conn):
+    """上报键 strip 后落库，并与 admin 侧口径一致（审查 #1）。"""
+    ev = dict(CONV, source=" webchat ", user_ref=" u1 ", event_id="e44")
+    ok, _ = intake_event(conn, ev)
+    assert ok
+    assert ev["source"] == "webchat" and ev["user_ref"] == "u1"
+    row = conn.execute("SELECT source FROM events_seen").fetchone()
+    assert row["source"] == "webchat"

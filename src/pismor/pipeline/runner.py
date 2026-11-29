@@ -162,7 +162,8 @@ def _run(conn, settings: Settings, event, taxonomy, llm, embedder) -> None:
     candidates = extractor.extract(ev, taxonomy, llm, known_ids,
                                    max_body=settings.pipeline.max_body_chars)
     auto, review, _dropped = gate.gate(candidates, **_gate_kwargs(settings))
-    _write_pending(conn, us, uid, review, origin_type, origin_ref, now)
+    _write_pending(conn, us, uid, review, origin_type, origin_ref, now,
+                   embedder=embedder)
     actions = resolver.resolve(conn, us, uid, auto, llm)
     # 复活门槛与显式直通门槛联动：auto_min 调低时，同一置信度的新证据也能复活 degraded
     _apply(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
@@ -309,18 +310,26 @@ def _settle_pair(conn, us, uid, pair_rows, applied_keys, now) -> None:
                                      only_ids=pair_ids, archive_orphans=True)
 
 
-def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now) -> int:
+def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
+                   embedder=None) -> int:
     """review 档候选落 pending_review 行（复核队列入口）；同 key 已有行则跳过。
 
     orphan 候选（dimension='orphan'，status='orphan_topic'）经 inferred cap 后恒落
     本桶：复核 confirm 由 API 按 dimension='orphan' 转 orphan_topic 进观察区（spec §8.2）。
+
+    入队即写向量：pending → active（复核 confirm）与 orphan → active（日批启用）都是
+    状态迁移路径，若等到转正再嵌，装配当天就少一批条目。嵌入在事务外批量完成，
+    写库用 SAVEPOINT 逐条隔离（同 key 重复候选跳过，不拖垮整批）。
     """
+    rows = [c for c in candidates if c.get("quote")]  # 硬约束（spec §5）：无 quote 不落库
+    if not rows:
+        return 0
+    precomputed = writer.embed_texts(conn, embedder, [c["body"] for c in rows])
     n = 0
-    for c in candidates:
-        if not c.get("quote"):
-            continue  # 硬约束（spec §5）：无 quote 不落库
-        try:
-            with conn:
+    with conn:
+        for c in rows:
+            conn.execute("SAVEPOINT pending_row")
+            try:
                 entry_id = new_id()
                 conn.execute(
                     f"INSERT INTO entries ({_PENDING_COLS})"
@@ -334,9 +343,12 @@ def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now) -> i
                     " quote,kind) VALUES (?,?,?,?,?,?,?)",
                     (entry_id, us, uid, origin_type, origin_ref,
                      c["quote"], c.get("kind") or "explicit"))
-            n += 1
-        except sqlite3.IntegrityError:
-            pass  # 同 key 重复候选：跳过（编排层降级，复核队列不重复排队）
+                writer.write_vector_rows(conn, us, uid, [(entry_id, c["body"])], precomputed)
+                conn.execute("RELEASE pending_row")
+                n += 1
+            except sqlite3.IntegrityError:
+                conn.execute("ROLLBACK TO pending_row")
+                conn.execute("RELEASE pending_row")  # 同 key 重复候选：跳过，不重复排队
     return n
 
 

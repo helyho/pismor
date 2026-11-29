@@ -245,9 +245,11 @@ def test_update_refreshes_vector(conn, embedder_stub):
     apply_actions(conn, "w", "u", [add_action()], embedder_stub, "text", "e1", NOW)
     apply_actions(conn, "w", "u", [update_action("preference", "lang")],
                   embedder_stub, "text", "e2", NOW)
-    row = conn.execute("SELECT id FROM entries WHERE variant='normal'").fetchone()
-    rows = conn.execute("SELECT entry_id FROM embeddings").fetchall()
-    assert [r["entry_id"] for r in rows] == [row["id"]]  # 同一条目覆盖，不重复
+    main = conn.execute("SELECT id FROM entries WHERE variant='normal'").fetchone()
+    trace = conn.execute("SELECT id FROM entries WHERE variant='trace'").fetchone()
+    keys = {r["entry_id"] for r in conn.execute("SELECT entry_id FROM embeddings").fetchall()}
+    # 规范行换新向量；轨迹行保留旧向量（body 相同，复制而非重嵌）
+    assert keys == {main["id"], trace["id"]}
 
 
 def test_orphan_goes_pending(conn, embedder_stub):
@@ -778,3 +780,40 @@ def test_merge_drops_single_ref_clarification(conn):
     merge_entries(conn, "w", "u", src_id=src, dst_id=dst, now=NOW)
 
     assert conn.execute("SELECT COUNT(*) c FROM pending_clarifications").fetchone()["c"] == 0
+
+
+# ---- 向量覆盖：orphan 落库即写、trace 复制旧向量 ----
+
+def _vec_table(conn, dim=4):
+    conn.execute(
+        "CREATE VIRTUAL TABLE embeddings USING vec0("
+        f"entry_id TEXT PRIMARY KEY, user_source TEXT, user_id TEXT, embedding float[{dim}])")
+    conn.commit()
+
+
+def test_orphan_entry_has_vector(conn):
+    """观察区行转正后要能被向量召回，落库时就得有向量（否则只能走 BM25）。"""
+    _vec_table(conn)
+    apply_actions(conn, "w", "u", [orphan_action()], CountingEmbedder(), "text", "e1", NOW)
+    row = conn.execute("SELECT id FROM entries WHERE status='orphan_topic'").fetchone()
+    assert row is not None
+    hit = conn.execute("SELECT 1 FROM embeddings WHERE entry_id=?", (row["id"],)).fetchone()
+    assert hit is not None
+
+
+def test_update_copies_old_vector_to_trace_row(conn):
+    """归档轨迹行 body 与旧版本相同：复制旧向量，不额外嵌入。"""
+    _vec_table(conn, dim=2)
+    apply_actions(conn, "w", "u", [add_action("preference", "lang")],
+                  CountingEmbedder(vec=[3.0, 4.0]), "text", "e1", NOW)
+    second = CountingEmbedder(vec=[1.0, 0.0])
+    apply_actions(conn, "w", "u", [update_action("preference", "lang")], second,
+                  "text", "e2", NOW)
+    trace = conn.execute(
+        "SELECT vec_to_json(embedding) j FROM embeddings v JOIN entries e ON e.id=v.entry_id"
+        " WHERE e.variant='trace'").fetchone()
+    main = conn.execute(
+        "SELECT vec_to_json(embedding) j FROM embeddings v JOIN entries e ON e.id=v.entry_id"
+        " WHERE e.variant='normal'").fetchone()
+    assert json.loads(trace["j"]) == pytest.approx([0.6, 0.8])
+    assert json.loads(main["j"]) == pytest.approx([1.0, 0.0])

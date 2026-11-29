@@ -193,3 +193,23 @@ def test_replay_does_not_skip_with_explicit_origin_ref(conn, settings, taxonomy,
     runner._run(conn, settings, ev, taxonomy, llm=object(), embedder=None)
 
     assert calls == [1]
+
+
+def test_write_pending_creates_vector_rows(conn):
+    """pending_review 转正后不应依赖重嵌：入队即写向量。"""
+    conn.execute("CREATE VIRTUAL TABLE embeddings USING vec0("
+                 "entry_id TEXT PRIMARY KEY, user_source TEXT, user_id TEXT, embedding float[4])")
+    conn.commit()
+
+    class E:
+        def embed(self, texts):
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    cand = {"dimension": "preference", "topic": "style", "body": "回答短一点",
+            "summary": "短回答", "confidence": 0.7, "kind": "explicit",
+            "quote": "回答短一点", "topic_new": None}
+    n = runner._write_pending(conn, "w", "u", [cand], "text", "e1", NOW, embedder=E())
+    assert n == 1
+    row = conn.execute("SELECT id FROM entries WHERE status='pending_review'").fetchone()
+    hit = conn.execute("SELECT 1 FROM embeddings WHERE entry_id=?", (row["id"],)).fetchone()
+    assert hit is not None

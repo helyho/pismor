@@ -18,22 +18,43 @@ SEED_USERS=(
 
 # seed_event <邮箱> <序号> <内容>
 seed_event() {
-  local user="$1" n="$2" content="$3" eid body
-  eid="seed-${user%%@*}-$(printf '%02d' "$n")"
+  local user="$1" n="$2" content="$3" nn eid body
+  nn=$(printf '%02d' "$n")
+  # 按 origin_ref 判幂等：已落库直接跳过，--keep-data 重跑秒过、部分失败只补缺失
+  if [[ -n "$(db "SELECT 1 FROM sources WHERE user_source='app' AND user_id='${user}' AND origin_ref='seed:${user}:${nn}' LIMIT 1")" ]]; then
+    return 0
+  fi
+  # event_id 带本次运行后缀：上次"已登记但任务未执行"的事件不会把重推挡成 deduplicated
+  eid="seed-${user%%@*}-${nn}-${SEED_RUN_ID}"
   body=$(jq -n --arg u "$user" --arg e "$eid" --arg c "$content" \
-    --arg o "seed:${user}:$(printf '%02d' "$n")" \
+    --arg o "seed:${user}:${nn}" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{source:"app", user_ref:$u, event_id:$e, event_type:"text",
       content:$c, ts:$t, origin_ref:$o}')
   http POST /events "$body"
-  # 202 新入队；200 是 --keep-data 重跑的幂等命中，两者都算成功
   if [[ "$STATUS" != "202" && "$STATUS" != "200" ]]; then
     case_fail "seed POST 失败 ${user}#${n}: ${STATUS} $(printf '%s' "$BODY" | head -c 200)"
   fi
+  # 串行闸门：等本条 sources 落库再发下一条，避免 30 条并发打爆网关（实测 500）
+  wait_db "SELECT 1 FROM sources WHERE user_source='app' AND user_id='${user}' AND origin_ref='seed:${user}:${nn}'" 120 \
+    || { case_fail "seed 120s 未落库 ${user}#${n}（查 tests/blackbox/serve.log）"; }
+}
+
+# seed_reset <邮箱>：只清该 seed 用户的存量数据，内容调整后定向重灌用
+seed_reset() {
+  local u="$1"
+  [[ -n "$u" ]] || return 0
+  db "DELETE FROM sources WHERE user_source='app' AND user_id='${u}'" >/dev/null
+  db "DELETE FROM entries WHERE user_source='app' AND user_id='${u}'" >/dev/null
+  db "DELETE FROM review_history WHERE user_source='app' AND user_id='${u}'" >/dev/null
+  db "DELETE FROM pending_clarifications WHERE user_source='app' AND user_id='${u}'" >/dev/null
+  db "DELETE FROM events_seen WHERE source='app' AND event_id LIKE 'seed-${u%%@*}-%'" >/dev/null
 }
 
 seed_all() {
   need_llm || return 2
+  SEED_RUN_ID="${RANDOM}${RANDOM}"
+  [[ -n "${SEED_RESET_USER:-}" ]] && seed_reset "$SEED_RESET_USER"
 
   # --- 用户1：支付公司后端工程师 ---
   local u1="${SEED_USERS[0]}"
@@ -56,7 +77,7 @@ seed_all() {
   seed_event "$u2" 4  "以后输出尽量用表格"
   seed_event "$u2" 5  "记住，跟我说话随意一点就好"
   seed_event "$u2" 6  "别解释太多背景，直接说怎么做"
-  seed_event "$u2" 7  "以后先给结论，需要时再展开细节"
+  seed_event "$u2" 7  "记住，我会用 SQL 做数据透视和留存分析"
   seed_event "$u2" 8  "记住，我有个三岁的女儿"
   seed_event "$u2" 9  "记住，我在写 Q4 的续费增长方案"
   seed_event "$u2" 10 "记住，我本科读的是统计学"
@@ -74,12 +95,7 @@ seed_all() {
   seed_event "$u3" 9  "记住，导师要求我每周汇报一次进度"
   seed_event "$u3" 10 "记住，我有一台 M2 的 MacBook"
 
-  # 等管线把 30 条处理完（entries 含 pending_review，不要求已生效）
-  local in_list
-  in_list=$(printf "'%s'," "${SEED_USERS[@]}"); in_list="${in_list%,}"
-  wait_db "SELECT 1 WHERE (SELECT count(*) FROM entries WHERE user_source='app' AND user_id IN (${in_list})) >= 30" 240 \
-    || { case_fail "240s 内真实用户记忆不足 30 条（当前 $(db "SELECT count(*) FROM entries WHERE user_source='app' AND user_id IN (${in_list})")）"; }
-
+  # 30 条已由 seed_event 逐条等落库，这里只剩激活与断言
   # 敏感主题（identity/region）会停在 pending_review：统一确认，固定前置条件
   local u
   for u in "${SEED_USERS[@]}"; do

@@ -15,6 +15,8 @@ from pathlib import Path
 
 import sqlite_vec
 
+from pismor.core.lifecycle import purged_users
+
 _USER_TABLES = ("entries", "sources", "review_history", "pending_clarifications", "merge_tasks")
 
 
@@ -40,8 +42,7 @@ def purge_snapshots(conn, backup_dir, *, vacuum: bool = True) -> dict:
     """把 purged 用户从每份 backup-*.db 清除；返回 {snapshots, purged, skipped}。"""
     backup_dir = Path(backup_dir)
     stats = {"snapshots": 0, "purged": 0, "skipped": 0}
-    users = [tuple(r) for r in conn.execute(
-        "SELECT user_source, user_id FROM tombstones WHERE purged_at IS NOT NULL")]
+    users = purged_users(conn)
     if not users or not backup_dir.is_dir():
         return stats
     for snap in sorted(backup_dir.glob("backup-*.db")):

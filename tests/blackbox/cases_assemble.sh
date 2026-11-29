@@ -3,7 +3,7 @@
 # event_id 一律经 next_event_id 生成：retry 重跑拿新 id，不撞产品幂等去重
 # T9 空包合法：结构五键齐全，永不 5xx
 t9() {
-  http GET /memory/bb/nobody
+  http GET /memory/bb/nobody@pismor.com
   expect_status 200 || return 1
   expect_json '.entries' '[]' || return 1
   local k
@@ -18,14 +18,14 @@ t9() {
 t10() {
   need_llm || return 2
   local ev eid; ev=$(next_event_id t9e)
-  http POST /events "$(bb_event t9u "$ev" "别再给我生成 Excel 公式了, 用 Python")"
+  http POST /events "$(bb_event jing.wang.analyst@pismor.com "$ev" "别再给我生成 Excel 公式了, 用 Python")"
   expect_status 202 || return 1
-  wait_db "SELECT 1 FROM entries e WHERE e.user_id='t9u' AND e.dimension='taboo'" 90 \
+  wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='jing.wang.analyst@pismor.com' AND e.dimension='taboo'" 90 \
     || { case_fail "90s 内 taboo 条目未入库"; }
-  activate_entry t9u taboo || return 1
-  eid=$(db "SELECT id FROM entries WHERE user_source='bb' AND user_id='t9u' AND dimension='taboo' AND status IN ('active','degraded') ORDER BY rowid DESC LIMIT 1")
+  activate_entry jing.wang.analyst@pismor.com taboo || return 1
+  eid=$(db "SELECT id FROM entries WHERE user_source='bb' AND user_id='jing.wang.analyst@pismor.com' AND dimension='taboo' AND status IN ('active','degraded') ORDER BY rowid DESC LIMIT 1")
   [[ -n "$eid" ]] || { case_fail "没有生效的 taboo 条目"; }
-  http GET /memory/bb/t9u
+  http GET /memory/bb/jing.wang.analyst@pismor.com
   expect_status 200 || return 1
   printf '%s' "$BODY" | jq -e --arg id "$eid" '[.entries[].id] | index($id) != null' >/dev/null \
     || { case_fail "taboo 条目未入包：$(printf '%s' "$BODY" | jq -c '[.entries[].id]')"; }
@@ -37,14 +37,14 @@ t10() {
 t11() {
   need_llm || return 2
   local ev eid; ev=$(next_event_id t10e)
-  http POST /events "$(bb_event t10u "$ev" "我是一名后端工程师")"
+  http POST /events "$(bb_event peng.li.engineer@pismor.com "$ev" "我是一名后端工程师")"
   expect_status 202 || return 1
-  wait_db "SELECT 1 FROM entries e WHERE e.user_id='t10u' AND e.dimension='identity'" 90 \
+  wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='peng.li.engineer@pismor.com' AND e.dimension='identity'" 90 \
     || { case_fail "90s 内 identity 条目未入库"; }
-  activate_entry t10u identity || return 1
-  eid=$(db "SELECT id FROM entries WHERE user_source='bb' AND user_id='t10u' AND dimension='identity' AND status IN ('active','degraded') ORDER BY rowid DESC LIMIT 1")
+  activate_entry peng.li.engineer@pismor.com identity || return 1
+  eid=$(db "SELECT id FROM entries WHERE user_source='bb' AND user_id='peng.li.engineer@pismor.com' AND dimension='identity' AND status IN ('active','degraded') ORDER BY rowid DESC LIMIT 1")
   [[ -n "$eid" ]] || { case_fail "没有生效的 identity 条目"; }
-  http GET /memory/bb/t10u
+  http GET /memory/bb/peng.li.engineer@pismor.com
   expect_status 200 || return 1
   printf '%s' "$BODY" | jq -e --arg id "$eid" '[.entries[].id] | index($id) != null' >/dev/null \
     || { case_fail "identity 条目未入包：$(printf '%s' "$BODY" | jq -c '[.entries[].id]')"; }
@@ -54,18 +54,18 @@ t11() {
 t12() {
   need_llm || return 2
   local ev; ev=$(next_event_id t11e)
-  http POST /events "$(bb_event t11u "$ev" "记住, 我自己的小脚本默认都用 Python 写")"
+  http POST /events "$(bb_event na.zhou.engineer@pismor.com "$ev" "记住, 我自己的小脚本默认都用 Python 写")"
   expect_status 202 || return 1
-  wait_db "SELECT 1 FROM entries e WHERE e.user_id='t11u' AND e.dimension='preference'" 90 \
+  wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='na.zhou.engineer@pismor.com' AND e.dimension='preference'" 90 \
     || { case_fail "90s 内条目未入库"; }
   # 无 query 的包只含必带集(taboo+identity)；preference 经 query 召回验证在包
-  http GET "/memory/bb/t11u?query=python"
+  http GET "/memory/bb/na.zhou.engineer@pismor.com?query=python"
   expect_status 200 || return 1
   expect_json '.entries | length > 0' 'true' || return 1
-  http GET /memory/bb/t11other
+  http GET /memory/bb/na.zhou.other@pismor.com
   expect_status 200 || return 1
   expect_json '.entries' '[]' || return 1
-  http GET /memory/app/t11u
+  http GET /memory/app/na.zhou.engineer@pismor.com
   expect_status 200 || return 1
   expect_json '.entries' '[]' || return 1
   case_pass
@@ -76,23 +76,23 @@ t13() {
   local e1 e2
   e1=$(next_event_id t12a)
   e2=$(next_event_id t12b)
-  http POST /events "$(bb_event t12u "$e1" "记住, 我日常写脚本都用 Python")"
+  http POST /events "$(bb_event bo.li.engineer@pismor.com "$e1" "记住, 我日常写脚本都用 Python")"
   expect_status 202 || return 1
-  http POST /events "$(bb_event t12u "$e2" "记住, 我周末喜欢爬山")"
+  http POST /events "$(bb_event bo.li.engineer@pismor.com "$e2" "记住, 我周末喜欢爬山")"
   expect_status 202 || return 1
   # 等 Python 事件真正落库：sources 行由 origin_ref 唯一确定，不依赖 LLM 归类。
   # 若只等"任意条目入库"，爬山事件先落库时会早退，activate 发生在 Python 条目写入前，
   # 该条目随后以 pending_review 入库、装配取不到 → 历史间歇 FAIL 的根因。
-  wait_db "SELECT 1 FROM sources WHERE user_source='bb' AND user_id='t12u' AND origin_ref='blackbox:$e1'" 120 \
+  wait_db "SELECT 1 FROM sources WHERE user_source='bb' AND user_id='bo.li.engineer@pismor.com' AND origin_ref='blackbox:$e1'" 120 \
     || { case_fail "120s 内 Python 事件未落库"; }
   # 装配只取 active/degraded；LLM 置信度随机，条目可能停在 pending_review。
   local i
   for i in 1 2 3; do
-    activate_all t12u || { case_fail "activate_all 失败"; }
-    wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='t12u' AND e.status='active'" 15 \
+    activate_all bo.li.engineer@pismor.com || { case_fail "activate_all 失败"; }
+    wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='bo.li.engineer@pismor.com' AND e.status='active'" 15 \
       && break
   done
-  http GET "/memory/bb/t12u?query=python"
+  http GET "/memory/bb/bo.li.engineer@pismor.com?query=python"
   expect_status 200 || return 1
   expect_json '.entries | length > 0' 'true' || return 1
   # 命中条目正文（.text）而非 id——id 形如 preference_lang 会自命中"lang"造成同义反复

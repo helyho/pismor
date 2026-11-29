@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pismor 黑盒测试入口
-# 用法: bash tests/blackbox/run.sh [--keep-data] [--port N] [--timeout S] [--only events,assemble,vector,...]
+# 用法: bash tests/blackbox/run.sh [--keep-data] [--port N] [--timeout S] [--only seed,events,assemble,vector,...]
 # 真实启动 scripts/serve.py（配置原样用 config/settings.example.yaml，不生成副本），
 # curl 打 HTTP，断言 = 响应 JSON(jq) + SQLite 落库(sqlite3 查 ./data/index.db)。
 # LLM_API_KEY 缺失时依赖 LLM 的用例标 [SKIP]，确定性用例照常跑。
@@ -17,7 +17,7 @@ while [[ $# -gt 0 ]]; do
     --port) PORT="${2:?--port 需要端口号}"; shift 2 ;;
     --timeout) TIMEOUT="${2:?--timeout 需要秒数}"; shift 2 ;;
     --only) ONLY="${2:?--only 需要域名列表}"; shift 2 ;;
-    *) echo "未知参数: $1（用法: run.sh [--keep-data] [--port N] [--timeout S] [--only events,assemble,vector,lifecycle,privacy,injection,resilience]）" >&2; exit 2 ;;
+    *) echo "未知参数: $1（用法: run.sh [--keep-data] [--port N] [--timeout S] [--only seed,events,assemble,vector,lifecycle,privacy,injection,resilience]）" >&2; exit 2 ;;
   esac
 done
 
@@ -94,7 +94,8 @@ SKIP=0
 RESULTS=()
 
 # 逐域执行（文件存在才 source；--only 过滤）
-for d in events assemble vector lifecycle privacy injection resilience; do
+# seed 先行：3 个真实用户基线数据，后续用例的隔离/召回断言共用这批环境数据
+for d in seed events assemble vector lifecycle privacy injection resilience; do
   if [[ -n "$ONLY" && ",$ONLY," != *",$d,"* ]]; then continue; fi
   f="tests/blackbox/cases_${d}.sh"
   [[ -f "$f" ]] || continue

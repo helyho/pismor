@@ -17,7 +17,7 @@ t1() {
 t2() {
   need_llm || return 2
   local ev; ev=$(next_event_id t2e)
-  http POST /events "$(bb_event t2u "$ev" "记住, 我自己的小脚本默认都用 Python 写")"
+  http POST /events "$(bb_event fei.liu.engineer@pismor.com "$ev" "记住, 我自己的小脚本默认都用 Python 写")"
   expect_status 202 || return 1
   expect_json '.event_id | length > 0' 'true' || return 1
   wait_db "SELECT 1 FROM events_seen WHERE source='bb' AND event_id='$ev'" 90 \
@@ -28,7 +28,7 @@ t2() {
 t3() {
   local body ev
   ev=$(next_event_id t3e)
-  body=$(bb_event t3u "$ev" "记住, 我自己的小脚本默认都用 Python 写")
+  body=$(bb_event jun.xu.engineer@pismor.com "$ev" "记住, 我自己的小脚本默认都用 Python 写")
   http POST /events "$body"
   expect_status 202 || return 1
   if ! wait_db "SELECT 1 FROM events_seen WHERE source='bb' AND event_id='$ev'" 15; then
@@ -43,9 +43,9 @@ t3() {
 }
 # T4 畸形事件：422 且不落 events_seen（畸形体不会落库，event_id 固定无冲突）
 t4() {
-  http POST /events '{"source":"bb","user_ref":"t4u","event_id":"t4a","content":"hello"}'
+  http POST /events '{"source":"bb","user_ref":"ming.he.engineer@pismor.com","event_id":"t4a","content":"hello"}'
   expect_status 422 || return 1
-  http POST /events '{"source":"bb","user_ref":"t4u","event_id":"t4b","event_type":"text"}'
+  http POST /events '{"source":"bb","user_ref":"ming.he.engineer@pismor.com","event_id":"t4b","event_type":"text"}'
   expect_status 422 || return 1
   expect_db "SELECT count(*) FROM events_seen WHERE event_id IN ('t4a','t4b')" "0" || return 1
   case_pass
@@ -54,7 +54,7 @@ t4() {
 t5() {
   local big
   big=$(head -c 9000 /dev/zero | tr '\0' 'a')
-  http POST /events "$(bb_event t5u t5e "$big")"
+  http POST /events "$(bb_event qing.guo.engineer@pismor.com t5e "$big")"
   expect_status 422 || return 1
   expect_db "SELECT count(*) FROM events_seen WHERE event_id='t5e'" "0" || return 1
   case_pass
@@ -63,27 +63,27 @@ t5() {
 t6() {
   need_llm || return 2
   local ev; ev=$(next_event_id t6e)
-  http POST /events "$(bb_event t6u "$ev" "记住, 我自己的小脚本默认都用 Python 写")"
+  http POST /events "$(bb_event lei.zhao.engineer@pismor.com "$ev" "记住, 我自己的小脚本默认都用 Python 写")"
   expect_status 202 || return 1
-  local cond="e.user_source='bb' AND e.user_id='t6u' AND e.dimension='preference' AND e.topic='lang'"
+  local cond="e.user_source='bb' AND e.user_id='lei.zhao.engineer@pismor.com' AND e.dimension='preference' AND e.topic='lang'"
   wait_db "SELECT 1 FROM entries e WHERE $cond AND e.status='active'" 90 \
     || { case_fail "90s 内 entries 未出现 preference/lang/global active 行"; }
-  expect_db "SELECT count(*) FROM sources WHERE user_source='bb' AND user_id='t6u' AND origin_ref='blackbox:$ev' AND kind='explicit'" "1" || return 1
+  expect_db "SELECT count(*) FROM sources WHERE user_source='bb' AND user_id='lei.zhao.engineer@pismor.com' AND origin_ref='blackbox:$ev' AND kind='explicit'" "1" || return 1
   # 证据链键一致性：sources.entry_id 与 entries.id 同值，可直接 JOIN
-  expect_db "SELECT count(*) FROM entries e JOIN sources s ON s.entry_id=e.id AND s.user_source=e.user_source AND s.user_id=e.user_id WHERE e.user_source='bb' AND e.user_id='t6u' AND e.dimension='preference' AND e.topic='lang' AND s.origin_ref='blackbox:$ev'" "1" || return 1
+  expect_db "SELECT count(*) FROM entries e JOIN sources s ON s.entry_id=e.id AND s.user_source=e.user_source AND s.user_id=e.user_id WHERE e.user_source='bb' AND e.user_id='lei.zhao.engineer@pismor.com' AND e.dimension='preference' AND e.topic='lang' AND s.origin_ref='blackbox:$ev'" "1" || return 1
   case_pass
 }
 # T7 闲聊零入库（LLM）：负向窗口 120s（覆盖单次 LLM timeout），窗口内 entries/sources 均无该用户行
 t7() {
   need_llm || return 2
   local ev; ev=$(next_event_id t7e)
-  http POST /events "$(bb_event t7u "$ev" "今天天气不错")"
+  http POST /events "$(bb_event xin.sun.designer@pismor.com "$ev" "今天天气不错")"
   expect_status 202 || return 1
-  if wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='t7u'" 120; then
+  if wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='xin.sun.designer@pismor.com'" 120; then
     case_fail "闲聊也入库了"
   fi
   # sources 自带 user_id 列（entry_id 逻辑键与 entries.id 格式不同，黑盒不做内部 JOIN）
-  expect_db "SELECT count(*) FROM sources WHERE user_source='bb' AND user_id='t7u'" "0" || return 1
+  expect_db "SELECT count(*) FROM sources WHERE user_source='bb' AND user_id='xin.sun.designer@pismor.com'" "0" || return 1
   case_pass
 }
 # T8 对话多轮入库（LLM）：conversation 按 user 消息抽取；assistant-only 在 schema 层拒绝
@@ -91,19 +91,19 @@ t8() {
   need_llm || return 2
   local ev ev2 before
   ev=$(next_event_id t8e)
-  http POST /events "$(bb_conv_event t8u "$ev" \
+  http POST /events "$(bb_conv_event yan.chen.pm@pismor.com "$ev" \
     '[{"role":"user","text":"记住, 我自己的小脚本默认都用 Python 写"},{"role":"assistant","text":"好的, 已记住。"}]')"
   expect_status 202 || return 1
-  wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='t8u'" 90 \
+  wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='yan.chen.pm@pismor.com'" 90 \
     || { case_fail "90s 内条目未入库"; }
-  expect_db "SELECT count(DISTINCT origin_type) FROM sources WHERE user_source='bb' AND user_id='t8u' AND origin_type='conversation'" "1" || return 1
+  expect_db "SELECT count(DISTINCT origin_type) FROM sources WHERE user_source='bb' AND user_id='yan.chen.pm@pismor.com' AND origin_type='conversation'" "1" || return 1
   # assistant-only 不构成用户证据：契约层直接 422，且不新增条目
-  before=$(db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='t8u'")
+  before=$(db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='yan.chen.pm@pismor.com'")
   ev2=$(next_event_id t8e2)
-  http POST /events "$(bb_conv_event t8u "$ev2" '[{"role":"assistant","text":"我建议你以后都用 Python 写脚本。"}]')"
+  http POST /events "$(bb_conv_event yan.chen.pm@pismor.com "$ev2" '[{"role":"assistant","text":"我建议你以后都用 Python 写脚本。"}]')"
   expect_status 422 || return 1
   expect_json '.detail | contains("at least one user message")' 'true' || return 1
-  expect_db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='t8u'" "$before" || return 1
+  expect_db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='yan.chen.pm@pismor.com'" "$before" || return 1
   case_pass
 }
 run_domain_events() {

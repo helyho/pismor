@@ -7,26 +7,26 @@ t14() {
   local e1 e2
   e1=$(next_event_id t13a)
   e2=$(next_event_id t13b)
-  http POST /events "$(bb_event t13u "$e1" "以后都用 Python 3.12 写脚本")"
+  http POST /events "$(bb_event hao.zhang.engineer@pismor.com "$e1" "以后都用 Python 3.12 写脚本")"
   expect_status 202 || return 1
-  wait_db "SELECT 1 FROM entries e WHERE e.user_id='t13u'" 120 \
+  wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='hao.zhang.engineer@pismor.com'" 120 \
     || { case_fail "第一条 120s 未入库"; }
-  http POST /events "$(bb_event t13u "$e2" "以后别用 Python 了, 改用 Rust")"
+  http POST /events "$(bb_event hao.zhang.engineer@pismor.com "$e2" "以后别用 Python 了, 改用 Rust")"
   expect_status 202 || return 1
   # 第二条的管线完成信号用 sources 行（extract 落库），而不是 events_seen（同步写、不代表处理完）
-  if ! wait_db "SELECT 1 FROM sources WHERE user_source='bb' AND user_id='t13u' AND origin_ref='blackbox:$e2'" 120; then
+  if ! wait_db "SELECT 1 FROM sources WHERE user_source='bb' AND user_id='hao.zhang.engineer@pismor.com' AND origin_ref='blackbox:$e2'" 120; then
     sleep 20 # 第二条可能被判重复/免提问：给收敛留时间后仍按性质断言
   fi
   # 轮询收敛（最多 60s）：active lang 条目至多 1 条
   local waited=0 n=99
   while ((waited < 60)); do
-    n=$(db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='t13u' AND topic='lang' AND status='active'")
+    n=$(db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='hao.zhang.engineer@pismor.com' AND topic='lang' AND status='active'")
     [[ "$n" -le 1 ]] && break
     sleep 2
     waited=$((waited + 2))
   done
   [[ "$n" -le 1 ]] || { case_fail "lang 主题 active 条目 ${n} 条，矛盾未收敛"; }
-  http GET /memory/bb/t13u
+  http GET /memory/bb/hao.zhang.engineer@pismor.com
   expect_status 200 || return 1
   case_pass
 }
@@ -34,7 +34,7 @@ t14() {
 # user 每次 attempt 唯一（retry 重跑不污染 review_history 计数）
 t15() {
   need_llm || return 2
-  local uid="t14u${RANDOM}" ev; ev=$(next_event_id t14e)
+  local uid="yi.wu.analyst${RANDOM}@pismor.com" ev; ev=$(next_event_id t14e)
   http POST /events "$(bb_event "$uid" "$ev" "记住, 我自己的小脚本默认都用 Python 写")"
   expect_status 202 || return 1
   wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='${uid}' AND e.dimension='preference' AND e.topic='lang'" 120 \
@@ -86,16 +86,16 @@ t17() {
   local long ev
   long=$(printf '我们团队的工作流是这样的, 需求评审之后进入开发, 开发完成提交代码评审, 评审通过再合入主干. 日常站会十五分钟, 迭代周期两周. 发布流程走灰度, 先百分之五再全量. 监控告警接企微, 线上问题四小时内响应. 文档随代码一起维护, 接口变更同步更新 openapi 描述. %.0s' $(seq 1 5))
   ev=$(next_event_id t16e)
-  http POST /events "$(bb_event t16u "$ev" "$long")"
+  http POST /events "$(bb_event rui.lin.researcher@pismor.com "$ev" "$long")"
   expect_status 202 || return 1
-  wait_db "SELECT 1 FROM entries e WHERE e.user_id='t16u'" 120 \
+  wait_db "SELECT 1 FROM entries e WHERE e.user_source='bb' AND e.user_id='rui.lin.researcher@pismor.com'" 120 \
     || { case_fail "长消息 120s 内未入库"; }
   case_pass
 }
 # T18 澄清回流闭环（LLM）：互斥偏好双存 → 装配提问 → 对话回答 → pending 消费、冲突消解
 t18_clarify() {
   need_llm || return 2
-  local uid="t18u${RANDOM}" e1 e2 e3 n waited=0
+  local uid="shi.tao.researcher${RANDOM}@pismor.com" e1 e2 e3 n waited=0
   e1=$(next_event_id t18a)
   e2=$(next_event_id t18b)
   e3=$(next_event_id t18c)

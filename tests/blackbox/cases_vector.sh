@@ -9,7 +9,7 @@
 t26() {
   need_llm || return 2
   need_embed || return 2
-  local uid="vecu-$$-$RANDOM" ev body q cos n hit i
+  local uid="wan.shen.researcher-$$-$RANDOM@pismor.com" ev body q cos n hit i
   ev=$(next_event_id veca)
   http POST /events "$(bb_event "$uid" "$ev" "记住, 我日常写脚本都用 Python")"
   expect_status 202 || return 1

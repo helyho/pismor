@@ -480,3 +480,52 @@ def test_rekey_avoids_variant_seq_collisions(tmp_path):
     # trace 归档行保留原键，历史证据不被改写
     assert sorted((r["variant"], r["variant_seq"]) for r in old_rows) == [
         ("trace", 1)]
+
+
+def test_confirm_clears_review_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="style")
+        conn.execute("UPDATE entries SET review_reason='自动抽取',"
+                     " review_reason_code='gate_low_confidence' WHERE id=?", (eid,))
+        conn.commit()
+    res = _decide(client, eid, None)
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
+                           " WHERE id=?", (eid,)).fetchone()
+    assert row["review_reason"] is None and row["review_reason_code"] is None
+
+
+def test_rekey_clears_review_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, dimension="taboo", topic="不要表格", body="不要用表格")
+        _add_source(conn, eid)
+        conn.execute("UPDATE entries SET review_reason='人工转入',"
+                     " review_reason_code='manual' WHERE id=?", (eid,))
+        conn.commit()
+    res = _decide(client, eid, "format")
+    assert res.status_code == 200 and res.json()["rekeyed_to"] == "format"
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
+                           " WHERE id=?", (eid,)).fetchone()
+    assert row["review_reason"] is None and row["review_reason_code"] is None
+
+
+def test_confirm_snapshot_clears_review_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, topic="style", status="active", body="新值")
+        snap = _insert_entry(conn, topic="style", status="pending_review",
+                             body="旧值", variant="snapshot", variant_seq=1)
+        conn.execute("UPDATE entries SET review_reason='旧快照',"
+                     " review_reason_code='superseded' WHERE id=?", (snap,))
+        conn.commit()
+    res = _decide(client, snap, None)
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT variant, status, review_reason, review_reason_code"
+                           " FROM entries WHERE id=?", (snap,)).fetchone()
+    assert row["variant"] == "trace" and row["status"] == "archived"
+    assert row["review_reason"] is None and row["review_reason_code"] is None

@@ -147,7 +147,8 @@ def apply_review_decision(
                     row["variant"])
             cur = conn.execute(
                 "UPDATE entries SET status=?, topic=?, variant_seq=?,"
-                " degraded_reason=NULL, conflict_with=NULL, updated_at=?"
+                " degraded_reason=NULL, conflict_with=NULL,"
+                " review_reason=NULL, review_reason_code=NULL, updated_at=?"
                 " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
                 (new_status, topic, new_seq, now, user_source, user_id, row["id"],
                  entry_version))
@@ -192,7 +193,8 @@ def apply_review_decision(
                 cur = conn.execute(
                     "UPDATE entries SET variant='trace', variant_seq=?, status='archived',"
                     " archived_at=?, superseded_by=?, conflict_with=NULL,"
-                    " degraded_reason='superseded', updated_at=?"
+                    " degraded_reason='superseded', review_reason=NULL,"
+                    " review_reason_code=NULL, updated_at=?"
                     " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
                     (trace_seq, now, occupied["id"], now, user_source, user_id,
                      row["id"], entry_version))
@@ -205,7 +207,8 @@ def apply_review_decision(
                     (entry_id, user_source, user_id, decision, actor, now,
                      note or "superseded_by_evolution", entry_version))
                 return {"noop": False, "updated": 1}
-        sets = ["status=?", "degraded_reason=NULL", "conflict_with=NULL", "updated_at=?"]
+        sets = ["status=?", "degraded_reason=NULL", "conflict_with=NULL",
+                "review_reason=NULL", "review_reason_code=NULL", "updated_at=?"]
         args = [new_status, now]
         if snapshot:
             # 同一条 UPDATE 同时改 variant/seq/status，满足表级 CHECK

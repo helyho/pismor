@@ -564,7 +564,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               <span>{{ formatDateTime(item.entry_version) }}</span>
             </div>
             <div v-if="item.review_reason" class="queue-reason">
-              <span class="queue-reason-label">入队原因</span>{{ item.review_reason }}
+              <span class="queue-reason-label">复核原因</span>{{ item.review_reason }}
             </div>
             <div v-else-if="item.note" class="queue-note">{{ item.note }}</div>
           </div>
@@ -641,17 +641,31 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <div v-else class="muted">冲突条目已不存在</div>
           </el-alert>
 
-          <el-descriptions :column="2" border size="small" class="detail-meta">
-            <el-descriptions-item label="来源">{{ detail.entry.user_source }}</el-descriptions-item>
-            <el-descriptions-item label="用户 ID">
+          <div class="meta-grid">
+            <div class="meta-item">
+              <span class="meta-label">来源</span>
+              <span class="meta-value">{{ detail.entry.user_source }}</span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">用户 ID</span>
               <el-button link type="primary" class="user-link user-id" @click="openUser">
                 {{ detail.entry.user_id }}
               </el-button>
-            </el-descriptions-item>
-            <el-descriptions-item label="维度">{{ detail.entry.dimension }}</el-descriptions-item>
-            <el-descriptions-item label="形态">{{ detail.entry.variant }}</el-descriptions-item>
-            <el-descriptions-item label="形态序号">{{ detail.entry.variant_seq }}</el-descriptions-item>
-            <el-descriptions-item label="主题">
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">维度</span>
+              <span class="meta-value">{{ detail.entry.dimension }}</span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">形态</span>
+              <span class="meta-value">{{ detail.entry.variant }}</span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">形态序号</span>
+              <span class="meta-value">{{ detail.entry.variant_seq }}</span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">主题</span>
               <el-select
                 v-if="detail.allowed_topics.length"
                 v-model="targetTopic"
@@ -667,23 +681,38 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 />
                 <el-option :label="detail.entry.topic" :value="detail.entry.topic" />
               </el-select>
-              <span v-else>{{ detail.entry.topic }}</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="置信度">{{ detail.entry.confidence.toFixed(2) }}</el-descriptions-item>
-            <el-descriptions-item label="强化次数">{{ detail.entry.reinforcements }}</el-descriptions-item>
-            <el-descriptions-item label="最近强化">
-              {{ formatDateTime(detail.entry.last_reinforced_at) }}
-            </el-descriptions-item>
-            <el-descriptions-item label="更新时间" :span="2">
-              {{ formatDateTime(detail.entry.updated_at) }}
-            </el-descriptions-item>
-            <el-descriptions-item v-if="detail.entry.review_reason" label="进入复核原因" :span="2">
-              {{ detail.entry.review_reason }}
-            </el-descriptions-item>
-            <el-descriptions-item v-if="detail.entry.degraded_reason" label="降级原因" :span="2">
-              {{ detail.entry.degraded_reason }}
-            </el-descriptions-item>
-          </el-descriptions>
+              <span v-else class="meta-value">{{ detail.entry.topic }}</span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">置信度</span>
+              <span class="meta-value confidence-value">
+                <span class="confidence-track">
+                  <span
+                    class="confidence-fill"
+                    :class="{ low: detail.entry.confidence < 0.85 }"
+                    :style="{ width: `${Math.round(detail.entry.confidence * 100)}%` }"
+                  />
+                </span>
+                <span class="confidence-num">{{ detail.entry.confidence.toFixed(2) }}</span>
+              </span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">强化次数</span>
+              <span class="meta-value">{{ detail.entry.reinforcements }} 次</span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">最近强化</span>
+              <span class="meta-value muted-value">{{ formatDateTime(detail.entry.last_reinforced_at) }}</span>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">更新时间</span>
+              <span class="meta-value muted-value">{{ formatDateTime(detail.entry.updated_at) }}</span>
+            </div>
+            <div v-if="detail.entry.degraded_reason" class="meta-item span-2">
+              <span class="meta-label">降级原因</span>
+              <span class="meta-value">{{ detail.entry.degraded_reason }}</span>
+            </div>
+          </div>
 
           <section class="detail-section">
             <h4>内容</h4>
@@ -692,7 +721,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
           <section class="detail-section">
             <h4>证据链 <span class="muted">{{ detail.sources.length }}</span></h4>
-            <el-table :data="detail.sources" size="small" border empty-text="暂无证据">
+            <el-table :data="detail.sources" size="small" empty-text="暂无证据">
               <el-table-column prop="kind" label="类型" width="90" />
               <el-table-column prop="origin_type" label="来源" width="100" />
               <el-table-column prop="origin_ref" label="引用" min-width="150" show-overflow-tooltip />
@@ -700,9 +729,14 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             </el-table>
           </section>
 
+          <section v-if="detail.entry.review_reason" class="detail-section">
+            <h4>复核原因</h4>
+            <div class="reason-text">{{ detail.entry.review_reason }}</div>
+          </section>
+
           <section class="detail-section">
             <h4>处理历史</h4>
-            <el-table :data="detail.history" size="small" border empty-text="暂无处理历史">
+            <el-table :data="detail.history" size="small" empty-text="暂无处理历史">
               <el-table-column label="处理结果" width="110">
                 <template #default="{ row }">{{ historyLabel(row.decision) }}</template>
               </el-table-column>
@@ -937,8 +971,86 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   font-weight: 400;
 }
 
-.detail-meta {
-  margin-bottom: 16px;
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 28px;
+  padding-bottom: 18px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.meta-item.span-2 {
+  grid-column: 1 / -1;
+}
+
+.meta-label {
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
+.meta-value {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--app-text);
+  word-break: break-word;
+}
+
+.meta-value.muted-value {
+  color: var(--app-muted);
+  font-size: 13px;
+}
+
+.meta-item :deep(.el-button) {
+  align-self: flex-start;
+  padding: 0;
+}
+
+.meta-item :deep(.el-tag) {
+  align-self: flex-start;
+}
+
+.meta-item .topic-select {
+  width: 100%;
+}
+
+.confidence-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.confidence-track {
+  flex: 1;
+  max-width: 120px;
+  height: 4px;
+  border-radius: 999px;
+  background: #e8edf4;
+  overflow: hidden;
+}
+
+.confidence-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--app-primary);
+}
+
+.confidence-fill.low {
+  background: var(--app-warning);
+}
+
+.confidence-num {
+  font-size: 13px;
+  color: var(--app-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .detail-section {
@@ -946,8 +1058,20 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .detail-section h4 {
-  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
   font-size: 14px;
+  font-weight: 600;
+}
+
+.detail-section h4::before {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--app-primary);
 }
 
 .body-text {
@@ -955,11 +1079,22 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   padding: 14px 16px;
   background: #f8fafc;
   border: 1px solid #eef2f7;
-  border-radius: 10px;
+  border-radius: 12px;
   white-space: pre-wrap;
   word-break: break-word;
   font-family: inherit;
-  line-height: 1.65;
+  line-height: 1.7;
+}
+
+.detail-section :deep(.el-table) {
+  --el-table-border-color: var(--app-border);
+  --el-table-header-bg-color: var(--app-surface-soft);
+  --el-table-row-hover-bg-color: #f6f8fd;
+}
+
+.detail-section :deep(.el-table th.el-table__cell) {
+  color: var(--app-muted);
+  font-weight: 600;
 }
 
 .review-actions {
@@ -1007,5 +1142,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   .review-actions {
     flex-wrap: wrap;
   }
+}
+.reason-text {
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 </style>

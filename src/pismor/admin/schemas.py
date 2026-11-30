@@ -47,8 +47,6 @@ class ReviewQueueItem(BaseModel):
     status: str
     entry_version: str
     note: str | None = None
-    review_reason: str | None = None
-    review_reason_code: str | None = None
 
 
 class ReviewQueueOut(BaseModel):
@@ -90,8 +88,6 @@ class ReviewEntryOut(BaseModel):
     conflict_marks: list[str] = Field(default_factory=list)
     reinforcements: int
     archived_at: str | None = None
-    review_reason: str | None = None
-    review_reason_code: str | None = None
     # None = 向量表未启用（embedding.enabled=false）；False = 缺失；True = 已建立
     has_vector: bool | None = None
 

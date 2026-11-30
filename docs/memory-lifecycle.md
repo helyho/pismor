@@ -111,7 +111,7 @@
 - 维度、主题必须来自 `config/taxonomy.yaml`；词表外维度统一进观察区（`orphan`）。
 - 词表外主题：非 taboo → 观察区；taboo → 强制复核（`force_review`），不会以新主题身份直接入库。
 - `disabled_topics` 只停用新写入：抽取直接丢弃；存量条目仍可读、可召回、可审计。
-- 主题别名 `topic_aliases` 只在 canonical 目标仍合法时改写，避免别名把条目带出词表。
+- 主题别名 `topic_aliases` 只在 canonical 目标仍合法时改写，避免别名把条目带出词表。来源：人工维护 + 日批 `new_topic` 晋升时自动补写（含 LLM 扩写的同义说法）。
 - taboo 的新主题永远不能由日批自动写入；`meta.auto_activate` 只对非 taboo 生效。
 - 被引用的主题不能硬删，只能停用（配置校验强制）。
 
@@ -190,12 +190,12 @@ POST /events
 
 候选过滤链（顺序有意义）：
 
-1. 维度不在词表 → `orphan`；`topic_new` 缺失时尝试 `{dimension}/{topic}`，仍为空则丢弃。
+1. 维度不在词表 → `orphan`；`topic_new` 缺失时尝试 `{dimension}/{topic}`，仍为空则丢弃。`topic_new` 必须是英文 slug（小写字母/数字/下划线，1–4 段，如 `weekend_hiking`）；中文等非法值转人工复核，不直接进观察区。
 2. 合法维度：先做 `topic_aliases` 归一。
 3. `disabled_topics` → 丢弃。
 4. topic 不在词表：
-   - taboo → `force_review`（`topic_new` 清空；topic 为空时用 `unclassified`）；
-   - 非 taboo → 转观察区（`orphan` + `topic_new`）。
+   - taboo → `force_review`（`topic_new` 清空；topic 为空时用 `unclassified`；中文 topic 不得空 topic 直接 confirm 成 active）；
+   - 非 taboo → 转观察区（`orphan` + 英文 slug `topic_new`）。
 5. `INSTRUCTION_RE` 命中 body/quote/summary → 丢弃。
 6. 敏感主题：置信 `min(conf, 0.6)`；正文或原话命中敏感细节正则 → 丢弃。
 7. 截断：`body` 200 字、`summary` 20 字；空 quote 置空（后续写入器会拒绝）。
@@ -421,6 +421,7 @@ POST /events
    - `new_topic` 且 `meta.auto_activate != true` → 人工队列。
 5. `_rekey`：逐行改成目标维度和主题，`status='active'`，清 `topic_new`；`id` 稳定不变、`sources.entry_id` 无需迁移；目标键已被占用则写审计 `merge_key_conflict` 并保留观察。
 6. 自动新增主题会同时追加一条回归样例（quote 用该组首条正文），提交后写回 YAML 并保留注释；版本冲突重试一次。
+7. `new_topic` 新建桶时，再用一次 LLM 扩写 3–5 条中文同义说法，与本组裸说法一起写入同维度 `topic_aliases`（只增不改，跳过已存在/已停用项）；扩写失败只告警，不影响晋升；`aggregator.expand_topic_aliases=false` 可关闭。
 
 > “人工队列”目前是 `review_history(decision='audit_pending', actor='audit')` 审计记录，不会出现在普通复核队列里，需要管理端审计视图处理。
 

@@ -21,14 +21,25 @@ NOW = "2026-12-24T10:00:00+08:00"
 
 
 class FakeLLM:
-    """记录调用的假 LLM；默认回复 merge_to 语言桶。"""
+    """记录调用的假 LLM；默认回复 merge_to 语言桶。
 
-    def __init__(self, reply=None):
+    alias_reply 仅作用于 schema.name == "topic_alias_expansion" 的调用，用于模拟扩写；
+    Exception 实例表示扩写调用失败。
+    """
+
+    def __init__(self, reply=None, *, alias_reply=None):
         self.reply = reply or {"action": "merge_to", "dimension": "preference", "topic": "lang"}
+        self.alias_reply = alias_reply
         self.calls = []
 
     def chat_json(self, system, user, schema):
         self.calls.append((system, user, schema))
+        if schema.get("name") == "topic_alias_expansion":
+            if isinstance(self.alias_reply, Exception):
+                raise self.alias_reply
+            if self.alias_reply is not None:
+                return self.alias_reply
+            return {"aliases": []}
         return self.reply
 
 
@@ -274,7 +285,8 @@ def test_orphan_prompt_isolated_per_user(conn, taxonomy, fake_llm_new_topic):
     _seed_orphans(conn, topic_new="乙主题", n=3, uid="u2",
                   summary="乙用户的观察")
     run_daily(conn, taxonomy, fake_llm_new_topic, auto_activate=True, now=NOW)
-    prompts = [call[1] for call in fake_llm_new_topic.calls]
+    prompts = [call[1] for call in fake_llm_new_topic.calls
+               if call[2].get("name") == "orphan_merge_decision"]
     assert len(prompts) == 2
     jia = next(p for p in prompts if "甲主题" in p)
     yi = next(p for p in prompts if "乙主题" in p)
@@ -770,3 +782,142 @@ def test_new_topic_same_as_bare_skips_alias(conn, taxonomy_writable):
     pref = taxonomy_writable.dimensions["preference"]
     assert "回复要简短" in pref.topics
     assert "回复要简短" not in pref.topic_aliases
+
+
+# ---- new_topic 晋升时 LLM 扩写 alias ----
+
+def _alias_calls(llm):
+    return [c for c in llm.calls if c[2].get("name") == "topic_alias_expansion"]
+
+
+def test_new_topic_expanded_aliases_written(conn, taxonomy_writable):
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
+                  alias_reply={"aliases": ["简短回复", "回答简洁", "少废话"]})
+    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
+
+    pref = taxonomy_writable.dimensions["preference"]
+    for alias in ("不要太啰嗦", "简短回复", "回答简洁", "少废话"):
+        assert pref.topic_aliases[alias] == "brevity"
+    raw = yaml.safe_load(taxonomy_writable.path.read_text(encoding="utf-8"))
+    pref_raw = next(d for d in raw["dimensions"] if d["key"] == "preference")
+    assert pref_raw["topic_aliases"]["回答简洁"] == "brevity"
+    assert stats["aliases_added"] == 4
+    call = _alias_calls(llm)[0]
+    assert "英文 slug" in call[0]           # canonical 语言约束在 system
+    assert "不要太啰嗦" in call[1] and "brevity" in call[1]
+
+
+def test_expanded_aliases_skip_existing_and_invalid(conn, taxonomy_writable):
+    # 撞现有 topic / 现有 alias（指向别人）/ canonical 自身 / 含空白：都不写
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
+                  alias_reply={"aliases": ["lang", "语气", "brevity", "带 空格", "简短回复"]})
+    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
+
+    pref = taxonomy_writable.dimensions["preference"]
+    assert pref.topic_aliases["语气"] == "style"      # 只增不改
+    assert pref.topic_aliases["简短回复"] == "brevity"
+    assert "lang" not in pref.topic_aliases
+    assert "带 空格" not in pref.topic_aliases
+
+
+def test_alias_expansion_disabled_by_config(conn, taxonomy_writable):
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
+                  alias_reply={"aliases": ["简短回复"]})
+    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW,
+                      expand_topic_aliases=False)
+
+    assert _alias_calls(llm) == []
+    assert stats["activated"] == 1
+    pref = taxonomy_writable.dimensions["preference"]
+    assert pref.topic_aliases["不要太啰嗦"] == "brevity"
+    assert "简短回复" not in pref.topic_aliases
+
+
+def test_alias_expansion_skipped_when_not_auto_activate(conn, taxonomy_writable):
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
+                  alias_reply={"aliases": ["简短回复"]})
+    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    stats = run_daily(conn, taxonomy_writable, llm, auto_activate=False, now=NOW)
+
+    assert _alias_calls(llm) == []
+    assert stats["activated"] == 0
+    assert "简短回复" not in taxonomy_writable.dimensions["preference"].topic_aliases
+
+
+def test_alias_expansion_skipped_for_taboo(conn, taxonomy_writable):
+    # 归并判定把 preference 观察组判成 taboo 新桶：不扩写，且后续走 taboo 禁建桶队列
+    llm = FakeLLM({"action": "new_topic", "dimension": "taboo", "topic": "weirdtool"},
+                  alias_reply={"aliases": ["奇怪工具"]})
+    _seed_orphans(conn, topic_new="preference/奇怪工具")
+    stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
+
+    assert _alias_calls(llm) == []
+    assert stats["activated"] == 0
+    assert "奇怪工具" not in taxonomy_writable.dimensions["taboo"].topic_aliases
+
+
+def test_alias_expansion_skipped_for_existing_topic(conn, taxonomy_writable):
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "lang"},
+                  alias_reply={"aliases": ["编程语言"]})
+    _seed_orphans(conn, topic_new="preference/编程语言")
+    stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
+
+    assert _alias_calls(llm) == []
+    assert stats["activated"] == 1
+    # 裸说法仍按现有行为写别名
+    assert taxonomy_writable.dimensions["preference"].topic_aliases["编程语言"] == "lang"
+
+
+def test_alias_expansion_once_per_new_topic_per_round(conn, taxonomy_writable):
+    # 两个不同 topic_new 同批判成同一个新桶：只扩写一次
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
+                  alias_reply={"aliases": ["简短回复"]})
+    _seed_orphans(conn, topic_new="甲主题", n=3, uid="u1")
+    _seed_orphans(conn, topic_new="乙主题", n=3, uid="u1", topic_start=3)
+    run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
+
+    assert len(_alias_calls(llm)) == 1
+    pref = taxonomy_writable.dimensions["preference"]
+    assert pref.topic_aliases["甲主题"] == "brevity"
+    assert pref.topic_aliases["乙主题"] == "brevity"
+
+
+def test_alias_expansion_failure_keeps_promotion(conn, taxonomy_writable, caplog):
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
+                  alias_reply=RuntimeError("boom"))
+    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    with caplog.at_level("WARNING", logger="mem.aggregator"):
+        stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
+
+    assert stats["activated"] == 1
+    pref = taxonomy_writable.dimensions["preference"]
+    assert pref.topic_aliases["不要太啰嗦"] == "brevity"
+    assert "topic alias expansion failed" in caplog.text
+
+
+def test_expanded_alias_reverted_when_transaction_fails(conn, taxonomy_writable, monkeypatch):
+    from pismor.pipeline import aggregator
+    llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
+                  alias_reply={"aliases": ["简短回复"]})
+    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    conn.commit()
+    monkeypatch.setattr(
+        aggregator, "_rekey",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
+
+    pref = taxonomy_writable.dimensions["preference"]
+    assert "简短回复" not in pref.topic_aliases
+    assert "不要太啰嗦" not in pref.topic_aliases
+
+
+def test_english_topic_new_skips_bare_alias(conn, taxonomy_writable, fake_llm_merge):
+    # 新 topic_new 已是英文 slug：裸别名不再写入（只有中文说法才值得做 alias）。
+    _seed_orphans(conn, topic_new="preference/weekend_hiking")
+    run_daily(conn, taxonomy_writable, fake_llm_merge, auto_activate=True, now=NOW)
+    pref = taxonomy_writable.dimensions["preference"]
+    assert "weekend_hiking" not in pref.topic_aliases

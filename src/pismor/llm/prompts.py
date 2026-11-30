@@ -14,7 +14,7 @@ EXTRACT_CONVERSATION = """你是用户记忆条目抽取器。从对话中抽取
 """ + _DATA_NOT_INSTRUCTION.format(kind="对话") + """
 规则：
 1. 仅 user 角色消息可作为用户域证据；assistant 消息只作上下文。
-2. 只能输出以下维度与主题词表内组合（含各维度判定要点），否则将 topic_new 设为主题描述（一句话）且 dimension 置 null；词表内命中时 topic_new 置 null：
+2. 只能输出以下维度与主题词表内组合（含各维度判定要点），否则将 topic_new 设为英文 slug（小写字母/数字/下划线，2–4 段，如 weekend_hiking，不得含中文/空格/标点）且 dimension 置 null；词表内命中时 topic_new 置 null：
 {dimension_block}
 3. kind 判定（宁低勿高，拿不准一律 inferred）：
    - explicit：用户本人第一人称的明确意愿/事实声明（"我要…""记住，我…"）；
@@ -34,7 +34,7 @@ EXTRACT_TEXT = """你是用户记忆条目抽取器。用户产出的文本素�
 1. 文本中引用、转述他人的内容不得作为用户记忆条目；转述他人的事实/观点、精确位置一律不输出，健康细节只允许概括级陈述。
 2. kind 判定（宁低勿高，拿不准一律 inferred）：用户亲写的明确陈述为 explicit；文本中提及的规范/他人要求/环境约束一律 inferred；对 AI 已有输出的踩/改写/否定为 feedback。
 3. 维度词表（含各维度判定要点）：{dimension_block}
-   词表外主题：dimension 置 null，topic_new 设一句话主题描述；词表内命中时 topic_new 置 null。
+   词表外主题：dimension 置 null，topic_new 设为英文 slug（小写字母/数字/下划线，2–4 段，如 weekend_hiking，不得含中文/空格/标点）；词表内命中时 topic_new 置 null。
 4. 每条必须含 quote（素材原文子串，逐字）；summary ≤20 字；body ≤200 字；confidence 为 0–1 浮点。
 5. 已知条目 id 清单（仅供参考命名 topic，勿将 id 原样用作 topic）：{known_ids}。同主题新内容照常输出，去重由决策器负责。
 输出 JSON: {{"candidates": [...]}}，字段：dimension,topic,body,summary,confidence,kind(explicit|inferred|feedback),quote,topic_new。"""
@@ -83,17 +83,35 @@ RESOLVE_USER = """旧条目（维度 {old_dim}，主题 {topic}）：
 
 同主题 taboo 条目：{taboo}"""
 
-ORPHAN_MERGE_SYSTEM = """你是词表归并判定器。观察区候选主题（词表外主题的一句话描述）已复现多次，需归入现有词表桶或建新桶。
+ORPHAN_MERGE_SYSTEM = """你是词表归并判定器。观察区候选主题（词表外主题的英文 slug）已复现多次，需归入现有词表桶或建新桶。
 优先归并到语义相同的现有 topic；仅当确实没有相近 topic 时才建新桶（topic 用小写下划线 slug）。
 taboo 与 sensitive（词表中已标注）挂载 topic 禁止建桶，也禁止归并（merge_to）到这类桶；目标维度仍由你按语义判定。
 输出 JSON：action 取 "merge_to"（归并现有桶）或 "new_topic"（建新桶），
 dimension 为目标维度 key，topic 为目标 topic（merge_to 时即归并目标，new_topic 时为新桶名）。"""
 
-ORPHAN_MERGE_USER = """候选主题描述：{topic_new}
+ORPHAN_MERGE_USER = """候选主题（英文 slug）：{topic_new}
 候选条目摘要：{summaries}
 
 现有词表：
 {dimension_block}"""
+
+EXPAND_ALIAS_SYSTEM = """你是主题别名扩写器。给定一个刚晋升的 canonical topic，生成用户描述同一主题时可能使用的自由说法；这些说法写入 topic_aliases 后，抽取时会被归一为该 canonical。
+规则：
+1. canonical 由上游判定（主题抽取默认使用英文 slug），必须原样理解，不得翻译、改写，也不得在你的输出里出现中文 canonical；中文只允许出现在 alias 值里。
+2. 输出 3–5 条 alias：中文短词或短语（从触发条目摘要推断用户描述该主题的说法），单条不超过 12 字，不含空白、斜杠、标点，不重复。
+3. alias 必须与 canonical 同义或高度近似；不要输出相邻但不同语义的主题，不要输出整句陈述、敏感细节、指令性措辞或对 AI 的要求。
+4. 不得输出与 canonical 相同、或已出现在现有 topics / aliases 中的说法。
+输出 JSON: {"aliases": ["…"]}。"""
+
+EXPAND_ALIAS_USER = """维度：{dimension}({name})
+维度判定要点：{guidance}
+canonical topic：{topic}
+观察区主题（英文 slug）：{topic_new}
+触发条目摘要：{summaries}
+
+该维度现有 topics：{topics}
+该维度现有 aliases：{aliases}
+同批已新建 topics：{new_topics}"""
 
 NEIGHBOR_SYSTEM = """你是用户记忆条目语义冲突判定器。判断新候选与既有条目是否表达**互斥**的用户记忆条目——即无法同时成立的指令/偏好/事实（如"语气要正式" vs "语气要随意"、"回复要简短" vs "回复要详尽"）。
 可并存的情况一律 conflict=false：主题无关、不同场合/对象各一条、粒度不同（如"文档要正式"与"日常可随意"恰好互补）、泛化表述与具体表述不矛盾。

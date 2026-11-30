@@ -107,6 +107,8 @@ class AggregatorSettings:
     degrade_days: int = field(default=90, metadata=_rule(lo=0, integer=True))
     # 置信低于此值参与降级
     degrade_confidence: float = field(default=0.7, metadata=_rule(lo=0, hi=1))
+    # new_topic 晋升时是否再用 LLM 扩写该 topic 的 topic_aliases
+    expand_topic_aliases: bool = field(default=True, metadata=_rule())
 
 
 @dataclass(frozen=True)

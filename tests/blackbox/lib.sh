@@ -230,11 +230,6 @@ PY
 # pick_semantic_query <body> → "<query>\t<cos>"；无可用候选输出空。
 # 候选需同时满足：与 body 的 jieba token 交集为空（词面召回必空）、
 # cosine ≥ min_similarity + 0.05（留余量，避免正文随机改写后擦线）。
-#
-# 候选池设计：正文由 LLM 改写，几乎必然出现「用户/语言/编程/脚本/代码/开发/写/
-# 习惯/偏好/选择」等词，所以候选一律避开这些字面，改用口语近义表达（语种/技术/
-# 码农/程序员）。bge-m3 实测 7 种常见改写正文，下列候选 min cosine ≥ 0.556、
-# 且与正文词面交集为空；保留「语种」「技术」两类，一类被字面冲突时另一类兜底。
 pick_semantic_query() {
   PYTHONPATH=src .venv/bin/python - "${1:?pick_semantic_query 需要 body}" <<'PY'
 import math, os, sys
@@ -243,9 +238,8 @@ import httpx, jieba
 from pismor.core.config import load_settings
 body = sys.argv[1]
 e = load_settings(Path(os.environ.get("BB_SETTINGS", "config/settings.yaml"))).embedding
-cands = ["程序员惯用哪门语种", "码农爱用哪门语种", "程序员常挑哪门语种",
-         "码农常挑哪门语种", "程序员偏爱哪门语种", "码农常挑哪门技术",
-         "程序员常挑哪门技术", "码农惯用哪门技术"]
+cands = ["平时做开发选哪种语言", "编程语言的选择习惯", "开发时倾向的编程语言",
+         "写程序时喜欢用的语言", "推荐的编程语言"]
 url = e.endpoint.rstrip("/")
 url = url if url.endswith("/embeddings") else url + "/embeddings"
 headers = {"Content-Type": "application/json"}

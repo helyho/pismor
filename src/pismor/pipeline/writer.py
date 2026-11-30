@@ -25,7 +25,7 @@ import logging
 import math
 import sqlite3
 
-from pismor.core import conflict_marks, review_reason as rr
+from pismor.core import conflict_marks
 from pismor.core.lifecycle import IllegalTransition, check_transition
 from pismor.llm.embedder import EmbedUnavailable, l2_normalize
 from pismor.pipeline import conflict
@@ -42,7 +42,7 @@ logger = logging.getLogger("mem.writer")
 _ENTRY_COLS = ("user_source,user_id,dimension,topic,id,variant,variant_seq,"
                "confidence,status,body,summary,created_at,updated_at,last_reinforced_at,"
                "degraded_reason,superseded_by,topic_new,conflict_with,reinforcements,"
-               "archived_at,last_seen_at,review_reason,review_reason_code")
+               "archived_at,last_seen_at")
 
 # 会写入向量行的 op（与 _add/_update/_conflict 的 append 点一一对应）
 _VECTOR_OPS = ("ADD", "UPDATE", "CONFLICT", "ORPHAN")
@@ -245,7 +245,7 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
         f"INSERT INTO entries ({_ENTRY_COLS}) "
         "SELECT user_source,user_id,dimension,topic,?,?,?,confidence,'archived',body,summary,"
         "created_at,?,last_reinforced_at,'superseded',?,topic_new,conflict_with,reinforcements,?,"
-        "last_seen_at,NULL,NULL "
+        "last_seen_at "
         "FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
         " AND variant=?",
         (trace_id, VARIANT_TRACE, trace_seq, now, old["id"], now,
@@ -264,8 +264,7 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
     # 规范行原地覆盖新值；id/topic/variant 不变，引用无需迁移
     conn.execute(
         "UPDATE entries SET body=?,summary=?,confidence=?,status='active',degraded_reason=NULL,"
-        "superseded_by=NULL,topic_new=NULL,conflict_with=NULL,"
-        "review_reason=NULL,review_reason_code=NULL,updated_at=?,last_reinforced_at=? "
+        "superseded_by=NULL,topic_new=NULL,conflict_with=NULL,updated_at=?,last_reinforced_at=? "
         "WHERE user_source=? AND user_id=? AND id=? AND variant=?",
         (c["body"], c["summary"], new_confidence, now, now, us, uid, old["id"],
          VARIANT_NORMAL))
@@ -294,12 +293,10 @@ def _release_pending(conn, us, uid, old, now):
     """
     seq = _next_variant_seq(conn, us, uid, old["dimension"], old["topic"],
                             VARIANT_SNAPSHOT)
-    code, text = rr.build(rr.SUPERSEDED)
     conn.execute(
-        "UPDATE entries SET variant=?, variant_seq=?, updated_at=?,"
-        " review_reason=?, review_reason_code=?"
+        "UPDATE entries SET variant=?, variant_seq=?, updated_at=?"
         " WHERE id=? AND status='pending_review'",
-        (VARIANT_SNAPSHOT, seq, now, text, code, old["id"]))
+        (VARIANT_SNAPSHOT, seq, now, old["id"]))
 
 
 def _rekey_conflict_marks(conn, us, uid, old_id, new_id):
@@ -348,31 +345,21 @@ def resolve_conflicts(conn, us, uid, entry_id, now, *, revive=False, clear_pendi
         if archive_orphans and is_conflict and is_lost and new_conflict is None:
             conn.execute(
                 "UPDATE entries SET conflict_with=NULL, status='archived',"
-                " archived_at=?, updated_at=?, review_reason=NULL,"
-                " review_reason_code=NULL WHERE id=?",
+                " archived_at=?, updated_at=? WHERE id=?",
                 (now, now, o["id"]))
         elif revive and is_conflict and is_lost:
             conn.execute(
                 "UPDATE entries SET conflict_with=?, status='active', degraded_reason=NULL,"
-                " last_reinforced_at=?, updated_at=?,"
-                " review_reason=CASE WHEN ? IS NULL THEN NULL ELSE review_reason END,"
-                " review_reason_code=CASE WHEN ? IS NULL THEN NULL ELSE review_reason_code END"
-                " WHERE id=?",
-                (new_conflict, now, now, new_conflict, new_conflict, o["id"]))
+                " last_reinforced_at=?, updated_at=? WHERE id=?",
+                (new_conflict, now, now, o["id"]))
         elif not revive and is_conflict and is_lost:
             conn.execute(
-                "UPDATE entries SET conflict_with=?, degraded_reason='stale',"
-                " review_reason=CASE WHEN ? IS NULL THEN NULL ELSE review_reason END,"
-                " review_reason_code=CASE WHEN ? IS NULL THEN NULL ELSE review_reason_code END"
-                " WHERE id=?",
-                (new_conflict, new_conflict, new_conflict, o["id"]))
+                "UPDATE entries SET conflict_with=?, degraded_reason='stale' WHERE id=?",
+                (new_conflict, o["id"]))
         else:
             conn.execute(
-                "UPDATE entries SET conflict_with=?,"
-                " review_reason=CASE WHEN ? IS NULL THEN NULL ELSE review_reason END,"
-                " review_reason_code=CASE WHEN ? IS NULL THEN NULL ELSE review_reason_code END"
-                " WHERE id=?",
-                (new_conflict, new_conflict, new_conflict, o["id"]))
+                "UPDATE entries SET conflict_with=? WHERE id=?",
+                (new_conflict, o["id"]))
     if clear_pending:
         _clear_pending_for(conn, us, uid, entry_id)
 
@@ -420,8 +407,7 @@ def archive_as_trace(conn, row, now):
     seq = _next_variant_seq(conn, row["user_source"], row["user_id"], d, t, VARIANT_TRACE)
     conn.execute(
         "UPDATE entries SET variant=?, variant_seq=?, status='archived', archived_at=?,"
-        " degraded_reason='superseded', superseded_by=NULL,"
-        " review_reason=NULL, review_reason_code=NULL WHERE id=?",
+        " degraded_reason='superseded', superseded_by=NULL WHERE id=?",
         (VARIANT_TRACE, seq, now, row["id"]))
     # 清掉其他行对本行的 conflict_with 引用：否则标记悬空，settled 召回永远不命中，
     # normal 对手行又不在复核队列，用户完全看不到。与 purge 的清理口径一致。
@@ -450,35 +436,30 @@ def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -
     else:
         # 普通矛盾双存：双方 degraded(conflict_lost)、各降置信（对称性裁决）
         status, reason, confidence = "degraded", "conflict_lost", c["confidence"] * 0.8
-    reason_code, reason_text = rr.build(rr.CONFLICT, topic=old["topic"])
     conflict_seq = _next_variant_seq(conn, us, uid, c["dimension"], c["topic"],
                                      VARIANT_CONFLICT)
     entry_id = _insert_entry(conn, us, uid, c,
                              status=status, now=now, origin_type=origin_type,
                              origin_ref=origin_ref, confidence=confidence,
                              degraded_reason=reason, conflict_with=conflict_ids,
-                             variant=VARIANT_CONFLICT, variant_seq=conflict_seq,
-                             review_reason=reason_text,
-                             review_reason_code=reason_code)
+                             variant=VARIANT_CONFLICT, variant_seq=conflict_seq)
     if entry_id:
         vectors.append((entry_id, c["body"]))
     new_mark = entry_id
     if old["dimension"] == "taboo":
         # 旧行是 taboo：只互标 conflict_with，不降置信不降状态
         conn.execute(
-            "UPDATE entries SET conflict_with=?,updated_at=?,"
-            "review_reason=?,review_reason_code=? WHERE id=?",
+            "UPDATE entries SET conflict_with=?,updated_at=? WHERE id=?",
             (conflict_marks.merge(old["conflict_with"], new_mark),
-             now, reason_text, reason_code, old["id"]))
+             now, old["id"]))
     else:
         if old["status"] != "degraded":
             _check_transition(old["status"], "degraded")  # active→degraded；已 degraded 重复落败仅刷字段
         conn.execute(
             "UPDATE entries SET conflict_with=?,confidence=confidence*0.8,status='degraded',"
-            "degraded_reason='conflict_lost',updated_at=?,last_reinforced_at=?,"
-            "review_reason=?,review_reason_code=? WHERE id=?",
+            "degraded_reason='conflict_lost',updated_at=?,last_reinforced_at=? WHERE id=?",
             (conflict_marks.merge(old["conflict_with"], new_mark),
-             now, now, reason_text, reason_code, old["id"]))
+             now, now, old["id"]))
     if taboo:
         _append_conflict_mark(conn, taboo, new_mark)
     return bool(entry_id)
@@ -531,7 +512,7 @@ def _orphan(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
 def _insert_entry(conn, us, uid, c, *, status, now, origin_type, origin_ref,
                   confidence=None, degraded_reason=None, conflict_with=None,
                   variant=VARIANT_NORMAL, variant_seq=0, archived_at=None,
-                  last_seen_at=None, review_reason=None, review_reason_code=None):
+                  last_seen_at=None):
     quote = c.get("quote")
     if not quote:
         return None  # 硬约束（spec §5）：无 quote 的条目拒绝入库
@@ -540,12 +521,11 @@ def _insert_entry(conn, us, uid, c, *, status, now, origin_type, origin_ref,
     entry_id = new_id()
     conn.execute(
         f"INSERT INTO entries ({_ENTRY_COLS})"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (us, uid, c["dimension"], c["topic"], entry_id, variant, variant_seq,
          confidence, status, c["body"], c["summary"] or "", now, now, now,
          degraded_reason, None, c.get("topic_new"),
-         conflict_marks.encode(conflict_with), 0, archived_at, last_seen_at,
-         review_reason, review_reason_code))
+         conflict_marks.encode(conflict_with), 0, archived_at, last_seen_at))
     conn.execute(
         "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
         " VALUES (?,?,?,?,?,?,?)",
@@ -667,8 +647,7 @@ def merge_entries(conn, us, uid, *, src_id, dst_id, now) -> dict:
         conn.execute(
             "UPDATE entries SET confidence=MAX(confidence, ?),"
             " reinforcements=reinforcements+?, status='active',"
-            " degraded_reason=NULL, conflict_with=NULL,"
-            " review_reason=NULL, review_reason_code=NULL, updated_at=?"
+            " degraded_reason=NULL, conflict_with=NULL, updated_at=?"
             " WHERE user_source=? AND user_id=? AND id=?",
             (src["confidence"], src["reinforcements"], now, us, uid, dst_id))
         conn.execute(

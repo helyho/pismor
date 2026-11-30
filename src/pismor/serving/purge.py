@@ -290,11 +290,8 @@ def _clear_conflict_marks(conn, user_source: str, user_id: str,
         if kept == raw:
             continue
         conn.execute(
-            "UPDATE entries SET conflict_with=?, updated_at=?,"
-            " review_reason=CASE WHEN ? IS NULL THEN NULL ELSE review_reason END,"
-            " review_reason_code=CASE WHEN ? IS NULL THEN NULL ELSE review_reason_code END"
-            " WHERE id=?",
-            (kept, now, kept, kept, row["id"]),
+            "UPDATE entries SET conflict_with=?, updated_at=? WHERE id=?",
+            (kept, now, row["id"]),
         )
 
 

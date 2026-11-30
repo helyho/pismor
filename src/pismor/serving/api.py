@@ -27,7 +27,6 @@ from pismor.core.config import Settings
 from pismor.serving.merge_task import DbMergeTaskSink
 from pismor.serving.review_flow import DecisionRequest, ReviewRuntime, execute_decision
 from pismor.core.db import get_conn, init_schema
-from pismor.core import review_reason
 from pismor.core.lifecycle import queue_condition
 from pismor.core.stores import SettingsStore, TaxonomyStore
 from pismor.llm.embedder import Embedder
@@ -193,21 +192,10 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
         with closing(get_conn(s.db_path)) as conn:
             rows = conn.execute(
                 "SELECT id AS entry_id, user_source, user_id, dimension, topic, summary,"
-                " confidence, status, variant, updated_at AS entry_version,"
-                " degraded_reason AS note, updated_at, review_reason, review_reason_code,"
-                " conflict_with"
+                " confidence, status, updated_at AS entry_version, degraded_reason AS note"
                 f" FROM entries WHERE {queue_condition()}"
                 " ORDER BY updated_at").fetchall()
-            items = []
-            for r in rows:
-                item = dict(r)
-                code, text = review_reason.derive_reason(
-                    conn, item, auto_min=s.gate.auto_min,
-                    inferred_cap=s.gate.inferred_cap)
-                item["review_reason"] = text
-                item["review_reason_code"] = code
-                items.append(item)
-        return {"items": items}
+        return {"items": [dict(r) for r in rows]}
 
     class DecisionIn(BaseModel):
         decision: Literal["confirm", "remove", "fix"]

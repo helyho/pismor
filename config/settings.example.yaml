@@ -65,6 +65,7 @@ pipeline:
 aggregator:
   degrade_days: 90                # 无强化天数超过此值参与降级
   degrade_confidence: 0.7         # 置信低于此值参与降级
+  expand_topic_aliases: true      # new_topic 晋升时用 LLM 扩写该 topic 的 topic_aliases
 
 assembler:
   taboo_budget_share: 0.6         # merge_task 时 taboo 预算占比

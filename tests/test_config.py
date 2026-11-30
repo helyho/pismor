@@ -90,5 +90,6 @@ def test_load_settings_defaults_without_new_sections(tmp_path: Path):
     assert "记住" in s.pipeline.trigger_explicit_keywords  # 默认词表含中文
     assert "remember" in s.pipeline.trigger_explicit_keywords  # 默认词表含英文
     assert s.aggregator.degrade_days == 90 and s.assembler.related_top_k == 20
+    assert s.aggregator.expand_topic_aliases is True
     assert s.intake.max_content_chars == 8192 and s.backup.keep == 7
     assert s.serve.daily_interval_seconds == 86400.0

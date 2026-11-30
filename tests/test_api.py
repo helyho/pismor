@@ -810,21 +810,3 @@ def test_request_body_too_large_rejected(tmp_path):
                      headers={"content-type": "application/json"})
         assert res.status_code == 413
         assert res.json()["detail"] == "request body too large"
-
-
-def test_review_queue_exposes_derived_reason(client, conn):
-    _seed_entry(conn, "preference", "tone", "pending_review", "语气偏好", "语气", 0.7)
-    item = client.get("/review/queue").json()["items"][0]
-    assert item["review_reason_code"] == "gate_low_confidence"
-    assert item["review_reason"]
-
-
-def test_review_queue_derives_audit_reason(client, conn):
-    eid = _seed_entry(conn, "preference", "tone", "pending_review", "语气偏好", "语气", 0.9)
-    conn.execute(
-        "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,ts,note,entry_version)"
-        " VALUES (?,?,?,'flagged','audit',?,?,?)",
-        (eid, "webchat", "u1", NOW, "instruction_pattern", NOW))
-    conn.commit()
-    item = client.get("/review/queue").json()["items"][0]
-    assert item["review_reason_code"] == "audit:instruction_pattern"

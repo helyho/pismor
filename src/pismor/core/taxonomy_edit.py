@@ -1,4 +1,6 @@
 """topic_aliases 自动补写：守卫集中在 plan_topic_alias，落盘由 flush 负责。"""
+import unicodedata
+
 from pismor.core.config_files import (
     ConfigVersionConflict,
     dump_yaml,
@@ -6,6 +8,32 @@ from pismor.core.config_files import (
     write_config,
 )
 from pismor.core.taxonomy import Taxonomy, load_taxonomy
+
+
+def clean_alias_candidates(values, *, limit: int = 5, max_chars: int = 12) -> list[str]:
+    """LLM 产出的别名候选硬过滤：类型、空值、长度、空白/斜杠/标点、去重、条数上限。
+
+    只做字面清洗；语义与词表守卫交给 plan_topic_alias。
+    """
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        alias = value.strip()
+        if not alias or alias in seen or len(alias) > max_chars:
+            continue
+        if any(ch.isspace() or ch == "/" for ch in alias):
+            continue
+        if any(unicodedata.category(ch).startswith("P") for ch in alias):
+            continue
+        seen.add(alias)
+        out.append(alias)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def plan_topic_alias(

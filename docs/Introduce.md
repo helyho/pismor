@@ -177,6 +177,7 @@ curl -s -X POST "http://127.0.0.1:8300/admin/api/review/decision" \
 | `pipeline` | `trigger_long_message` | 300 | 消息长度突变阈值（字符）：任一 user 消息超限即触发抽取 |
 | `pipeline` | `known_ids_limit` / `reinforce_top_k` / `max_body_chars` | 200 / 20 / 200 | 提示词规模 / 强化条数 / 候选正文截断；同时是管理端创建/编辑的正文上限（不低于 200） |
 | `aggregator` | `degrade_days` / `degrade_confidence` | 90 / 0.7 | 无强化天数×置信参与衰减（taboo 恒不时间衰减） |
+| `aggregator` | `expand_topic_aliases` | true | `new_topic` 晋升时用 LLM 扩写该 topic 的 `topic_aliases`；失败只告警不影响转正 |
 | `assembler` | `tokenizer` | jieba | BM25 词法索引分词器（`jieba` 语义分词 / `bigram` 汉字二字组）；写入与查询同源，切换后重跑 `uv run scripts/rebuild_fts.py` 全量重建（启动时也会自动检测并重建） |
 | `assembler` | `taboo_budget_share` / `taboo_merge_threshold` / `related_top_k` / `half_life_days` / `clarify_ttl_days` | 0.6 / 40 / 20 / 30 / 7 | merge_task taboo 预算占比 / taboo 超此条数触发归并任务 / 相关集召回条数 / 强化时效半衰期 / 澄清 TTL |
 | `intake` | `max_content_chars` | 8192 | text 事件 content 上限，超限 422（拒绝而非截断） |
@@ -205,7 +206,7 @@ sources:                         # 证据链；无 quote 拒绝入库
     kind: explicit               # explicit | inferred | feedback | clarification
 reinforcements: 2
 degraded_reason: null            # superseded | stale | conflict_lost | refuted
-topic_new: null                  # 仅 orphan 条目有值：词表外主题描述
+topic_new: null                  # 仅 orphan 条目有值：词表外主题的英文 slug
 ```
 
 状态机（非法迁移由写入器拒绝，日批审计校验存量）：
@@ -241,7 +242,7 @@ stateDiagram-v2
 
 - 键不含 scope：四元组 `(source, user, dimension, topic)` 即定位，不再有 `global`/`project:*` 段
 - 敏感 topic（`sensitive: true`）：置信压顶 0.6，含精确位置/医疗细节特征即整条丢弃
-- 词表外主题：非 taboo 转 orphan 观察区（`topic_new` 作键），复现达标后启用（`meta.auto_activate: true` 自动写回词表并附回归样例，false 走人工队列）；taboo 词表外强制人工队列
+- 词表外主题：非 taboo 转 orphan 观察区（英文 slug `topic_new` 作键；中文转人工复核），复现达标后启用（`meta.auto_activate: true` 自动写回词表并附回归样例，false 走人工队列）；taboo 词表外强制人工队列
 - 停用主题（`disabled_topics`）：仍保留在 `topics` 中，存量条目继续可读、审计不隔离；抽取与 orphan 启用不再接收这些主题的新条目
 
 ## 触发分级与成本控制

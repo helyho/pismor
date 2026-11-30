@@ -12,6 +12,7 @@ from pismor.core.config_files import (
 )
 from pismor.core.taxonomy import load_taxonomy
 from pismor.core.taxonomy_edit import (
+    clean_alias_candidates,
     flush_taxonomy_edits,
     plan_topic_alias,
     revert_taxonomy_edits,
@@ -172,3 +173,28 @@ def test_no_pending_alias_without_topic(conn, tax_writable):
         decision="confirm", entry_version="2026-01-01T00:00:00+00:00",
         taxonomy=tax_writable)
     assert "_pending_alias" not in res
+
+
+# ---- LLM 扩写候选的字面清洗 ----
+
+def test_clean_alias_candidates_keeps_order_and_limit():
+    values = ["简短回复", "回答简洁", "少废话", "别啰嗦", "直接说", "言简意赅"]
+    assert clean_alias_candidates(values) == ["简短回复", "回答简洁", "少废话", "别啰嗦", "直接说"]
+
+
+def test_clean_alias_candidates_dedupes():
+    assert clean_alias_candidates(["简短回复", " 简短回复 ", "回答简洁"]) == [
+        "简短回复", "回答简洁"]
+
+
+def test_clean_alias_candidates_drops_bad_shapes():
+    values = ["", "   ", 123, None, "超过十二个字的超长候选别名", "带 空格", "带/斜杠",
+              "带，标点", "带.英文"]
+
+    assert clean_alias_candidates(values) == []
+
+
+def test_clean_alias_candidates_non_list():
+    assert clean_alias_candidates(None) == []
+    assert clean_alias_candidates("简短回复") == []
+    assert clean_alias_candidates({"a": 1}) == []

@@ -179,9 +179,6 @@ function goUser(): void {
         <el-descriptions-item label="形态">{{ detail.entry.variant }}</el-descriptions-item>
         <el-descriptions-item label="形态序号">{{ detail.entry.variant_seq }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusLabel(detail.entry.status) }}</el-descriptions-item>
-        <el-descriptions-item v-if="detail.entry.review_reason" label="进入复核原因" :span="2">
-          {{ detail.entry.review_reason }}
-        </el-descriptions-item>
         <el-descriptions-item label="向量">
           <el-tag size="small" :type="vectorTagType">{{ vectorLabel }}</el-tag>
         </el-descriptions-item>

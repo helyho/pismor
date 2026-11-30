@@ -164,14 +164,3 @@ def test_taboo_topic_alias_normalized_to_whitelist(taxonomy):
     assert not out[0].get("force_review")  # 归一后落入白名单，不再进人工队列
     auto, review, _dropped = gate(out)
     assert len(auto) == 1 and review == []
-
-
-def test_gate_marks_review_reason():
-    low = {"confidence": 0.7, "kind": "explicit"}
-    inferred = {"confidence": 0.95, "kind": "inferred"}
-    forced = {"confidence": 0.99, "kind": "explicit", "force_review": True}
-    orphan = {"confidence": 0.7, "kind": "explicit", "dimension": "orphan"}
-    _, review, _ = gate([low, inferred, forced, orphan])
-    codes = [c["review_reason_code"] for c in review]
-    assert codes == ["gate_low_confidence", "gate_inferred", "gate_force", "gate_orphan"]
-    assert all(c.get("review_reason") for c in review)

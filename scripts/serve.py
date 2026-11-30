@@ -54,6 +54,7 @@ def daily_once(conn, settings, taxonomy, llm, now, backup_dir, *,
                           taxonomy_backup_root=taxonomy_backup_root,
                           taxonomy_backup_keep=settings.backup.keep,
                           taboo_merge_threshold=settings.assembler.taboo_merge_threshold,
+                          expand_topic_aliases=settings.aggregator.expand_topic_aliases,
                           on_taxonomy_updated=on_taxonomy_updated)
         violations = run_audit(conn, taxonomy, inferred_cap=settings.gate.inferred_cap)
         stats["audit_violations"] = len(violations)

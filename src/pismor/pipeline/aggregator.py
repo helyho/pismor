@@ -16,9 +16,12 @@
   → 逐行写 review_history(actor='audit') 不转正。
 """
 import json
+import logging
+import re
 
 from pismor.core.lifecycle import IllegalTransition, alive_sql, check_transition
 from pismor.core.taxonomy_edit import (
+    clean_alias_candidates,
     flush_taxonomy_edits,
     plan_topic_alias,
     revert_taxonomy_edits,
@@ -27,8 +30,14 @@ from pismor.core.keys import VARIANT_CONFLICT, VARIANT_NORMAL
 from pismor.pipeline.writer import archive_as_trace
 from pismor.serving.purge import purge_entry
 
-from pismor.llm.prompts import ORPHAN_MERGE_SYSTEM, ORPHAN_MERGE_USER
+from pismor.llm.prompts import (
+    EXPAND_ALIAS_SYSTEM,
+    EXPAND_ALIAS_USER,
+    ORPHAN_MERGE_SYSTEM,
+    ORPHAN_MERGE_USER,
+)
 
+logger = logging.getLogger("mem.aggregator")
 
 _ALIVE = alive_sql("entries")
 
@@ -45,11 +54,21 @@ _MERGE_SCHEMA = {
     },
 }
 
+_ALIAS_SCHEMA = {
+    "name": "topic_alias_expansion",
+    "schema": {
+        "type": "object",
+        "properties": {"aliases": {"type": "array", "items": {"type": "string"}}},
+        "required": ["aliases"],
+    },
+}
+
 
 def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
               degrade_days: int = 90, degrade_confidence: float = 0.7,
               taxonomy_backup_root=None, taxonomy_backup_keep: int = 30,
               taboo_merge_threshold: int = 40,
+              expand_topic_aliases: bool = True,
               on_taxonomy_updated=None) -> dict:
     """跑全部日批扫描，返回统计计数。衰减阈值可由 settings.aggregator 配置。
 
@@ -62,10 +81,11 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
     """
     stats = {"activated": 0, "merged": 0, "decayed": 0, "archived": 0,
              "dropped_review": 0, "expired_clarifications": 0, "dropped_orphan": 0,
-             "merge_tasks": 0}
+             "merge_tasks": 0, "aliases_added": 0}
     appends: list[dict] = []
     plans, drop_plans = _collect_orphan_plans(conn, taxonomy, now)
-    _judge_orphan_plans(llm, taxonomy, plans)  # 阶段2：无锁 LLM 判定，异常冒泡=零写入
+    _judge_orphan_plans(llm, taxonomy, plans, auto_activate=auto_activate,
+                        expand_aliases=expand_topic_aliases)  # 阶段2：无锁 LLM 判定，异常冒泡=零写入
     try:
         with conn:
             _apply_orphan_plans(conn, taxonomy, auto_activate, now, stats, appends,
@@ -158,9 +178,15 @@ def _collect_orphan_plans(conn, taxonomy, now):
     return plans, drop_plans
 
 
-def _judge_orphan_plans(llm, taxonomy, plans):
-    """阶段2（无锁）：逐组调 LLM 归并判定，decision 写回 plan；异常冒泡=本轮零写入。"""
+def _judge_orphan_plans(llm, taxonomy, plans, *, auto_activate=False,
+                        expand_aliases=True):
+    """阶段2（无锁）：逐组调 LLM 归并判定，decision 写回 plan；异常冒泡=本轮零写入。
+
+    new_topic 且确会新建桶时，再独立调一次 LLM 扩写别名（plan["aliases"]）；
+    扩写失败只告警，不影响晋升本身。
+    """
     seen_new: dict[str, set[str]] = {}
+    seen_aliases: dict[str, dict[str, str]] = {}
     for p in plans:
         if p.get("taboo_queue"):
             continue
@@ -172,7 +198,56 @@ def _judge_orphan_plans(llm, taxonomy, plans):
         decision = p["decision"]
         if (decision.get("action") == "new_topic" and decision.get("dimension")
                 and decision.get("topic")):
-            seen_new.setdefault(decision["dimension"], set()).add(decision["topic"])
+            dim_key, topic = decision["dimension"], decision["topic"]
+            already = topic in seen_new.get(dim_key, ())
+            seen_new.setdefault(dim_key, set()).add(topic)
+            if (expand_aliases and auto_activate and not already
+                    and _alias_expandable(taxonomy, dim_key, topic)):
+                p["aliases"] = _expand_aliases(
+                    llm, taxonomy, p, dim_key, topic, seen_new, seen_aliases)
+                if p["aliases"]:
+                    seen_aliases.setdefault(dim_key, {}).update(
+                        {alias: topic for alias in p["aliases"]})
+
+
+def _alias_expandable(taxonomy, dim_key: str, topic: str) -> bool:
+    """只有真正新建桶、且非 taboo/停用/敏感时才值得多调一次 LLM。"""
+    dim = taxonomy.dimensions.get(dim_key)
+    if dim is None or dim_key == "taboo":
+        return False
+    disabled = dim.disabled_topics or []
+    if topic in dim.topics or topic in disabled:
+        return False
+    return not _topic_is_sensitive(dim, topic)
+
+
+def _expand_aliases(llm, taxonomy, plan, dim_key, topic, seen_new, seen_aliases):
+    """独立扩写调用：失败降级为空列表，晋升照常只写裸别名。"""
+    dim = taxonomy.dimensions[dim_key]
+    guidance = re.sub(r"\s+", " ", dim.guidance or "").strip()
+    if len(guidance) > 200:
+        guidance = guidance[:200] + "…"
+    aliases_now = dict(dim.topic_aliases or {})
+    aliases_now.update(seen_aliases.get(dim_key) or {})
+    try:
+        raw = llm.chat_json(
+            EXPAND_ALIAS_SYSTEM,
+            EXPAND_ALIAS_USER.format(
+                dimension=dim_key, name=dim.name, guidance=guidance,
+                topic=topic,
+                topic_new=_bare_topic(plan["topic_new"], taxonomy),
+                summaries=plan.get("summaries") or "",
+                topics=", ".join(dim.topics or []),
+                aliases=", ".join(f"{a}→{c}" for a, c in sorted(aliases_now.items())),
+                new_topics=", ".join(sorted(seen_new.get(dim_key, set()) - {topic}))),
+            _ALIAS_SCHEMA)
+    except Exception as exc:
+        logger.warning("topic alias expansion failed: %s/%s: %r", dim_key, topic, exc)
+        return []
+    aliases = clean_alias_candidates(raw.get("aliases"))
+    for alias in aliases:
+        logger.info("topic alias expanded: %s/%s -> %s", dim_key, alias, topic)
+    return aliases
 
 
 def _apply_orphan_plans(conn, taxonomy, auto_activate, now, stats, appends,
@@ -223,7 +298,9 @@ def _apply_orphan_decision(conn, taxonomy, auto_activate, now, stats, appends, p
         if not auto_activate:
             _queue_audit(conn, rows, now, note=f"new_topic_queued: {dim}/{topic}")
             return
-        _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends)
+        append = _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends,
+                                 plan.get("aliases"))
+        stats["aliases_added"] += len(append.get("aliases") or {})
     n = _rekey(conn, rows, dim, topic, now)
     stats["activated"] += n
     if is_merge:
@@ -233,6 +310,7 @@ def _apply_orphan_decision(conn, taxonomy, auto_activate, now, stats, appends, p
                 taxonomy, dim, _bare_topic(topic_new, taxonomy), topic)
             if alias_edit is not None:
                 appends.append(alias_edit)
+                stats["aliases_added"] += len(alias_edit["aliases"])
 
 
 def _topic_is_sensitive(dim, topic):
@@ -320,8 +398,11 @@ def _bare_topic(topic_new: str, taxonomy) -> str:
     return topic_new or ""
 
 
-def _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends):
-    """内存词表立即追加（同轮后续组要能 merge 到新 topic）；yaml 落盘交给 flush_taxonomy_edits。"""
+def _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends, extra_aliases=()):
+    """内存词表立即追加（同轮后续组要能 merge 到新 topic）；yaml 落盘交给 flush_taxonomy_edits。
+
+    裸主题别名先写，LLM 扩写项随后逐条过同一守卫（只增不改 → 重复项自动跳过）。
+    """
     d = taxonomy.dimensions[dim]
     added = topic not in d.topics
     if added:
@@ -332,9 +413,16 @@ def _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends):
         "case": {"quote": rows[0]["body"],
                  "expect": {"dimension": dim, "topic": topic, "kind": "inferred"}},
     }
-    alias_edit = plan_topic_alias(taxonomy, dim, _bare_topic(topic_new, taxonomy), topic)
-    if alias_edit is not None:
-        append["aliases"] = alias_edit["aliases"]
+    alias_map = {}
+    bare_edit = plan_topic_alias(taxonomy, dim, _bare_topic(topic_new, taxonomy), topic)
+    if bare_edit is not None:
+        alias_map.update(bare_edit["aliases"])
+    for alias in extra_aliases or ():
+        alias_edit = plan_topic_alias(taxonomy, dim, alias, topic)
+        if alias_edit is not None:
+            alias_map.update(alias_edit["aliases"])
+    if alias_map:
+        append["aliases"] = alias_map
     appends.append(append)
     return append
 
@@ -376,8 +464,7 @@ def _archive(conn, now):
             archive_as_trace(conn, row, now)
         else:
             conn.execute(
-                "UPDATE entries SET status='archived', archived_at=?,"
-                " review_reason=NULL, review_reason_code=NULL, updated_at=?"
+                "UPDATE entries SET status='archived', archived_at=?, updated_at=?"
                 " WHERE id=?", (now, now, row["id"]))
     return len(rows)
 

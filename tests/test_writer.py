@@ -5,7 +5,6 @@ import pytest
 
 from pismor.llm.embedder import EmbedUnavailable
 from pismor.pipeline.writer import IllegalTransition, apply_actions
-from pismor.pipeline import writer
 
 NOW = "2026-11-24T00:00:00+08:00"
 
@@ -887,100 +886,3 @@ def test_same_batch_taboo_preference_conflict(conn, embedder_stub):
         " AND topic='format'").fetchone()
     assert taboo["status"] == "active" and taboo["variant"] == "normal"
     assert pref["status"] == "degraded" and pref["variant"] == "conflict"
-
-
-def test_pending_snapshot_gets_superseded_reason(conn):
-    _seed_row(conn, topic="style", status="pending_review", body="旧值", degrad=None)
-    apply_actions(conn, "w", "u", [update_action("preference", "style")], None,
-                  "text", "e1", NOW)
-    row = conn.execute(
-        "SELECT review_reason, review_reason_code FROM entries"
-        " WHERE variant='snapshot' AND topic='style'").fetchone()
-    assert row["review_reason_code"] == "superseded"
-    assert "新证据" in row["review_reason"]
-
-
-def test_conflict_rows_get_reason_and_clear_on_resolve(conn):
-    apply_actions(conn, "w", "u", [add_action("preference", "lang")], None,
-                  "text", "e1", NOW)
-    apply_actions(conn, "w", "u", [conflict_action("preference", "lang")], None,
-                  "text", "e2", NOW)
-    rows = conn.execute(
-        "SELECT id, variant, review_reason_code FROM entries"
-        " WHERE conflict_with IS NOT NULL").fetchall()
-    assert len(rows) == 2
-    assert all(r["review_reason_code"] == "conflict" for r in rows)
-    conflict_id = next(r["id"] for r in rows if r["variant"] == "conflict")
-    old_id = next(r["id"] for r in rows if r["variant"] == "normal")
-    writer.resolve_conflicts(conn, "w", "u", old_id, NOW, revive=True)
-    conn.commit()
-    left = conn.execute(
-        "SELECT review_reason, review_reason_code, conflict_with FROM entries"
-        " WHERE id=?", (conflict_id,)).fetchone()
-    assert left["conflict_with"] is None
-    assert left["review_reason"] is None and left["review_reason_code"] is None
-
-
-def test_merge_activation_clears_reason(conn):
-    dst = _seed_row(conn, topic="style", status="pending_review", degrad=None)
-    src = _seed_row(conn, topic="style2", status="active", degrad=None)
-    conn.execute("UPDATE entries SET review_reason='人工原因',"
-                 " review_reason_code='manual' WHERE id=?", (dst,))
-    writer.merge_entries(conn, "w", "u", src_id=src, dst_id=dst, now=NOW)
-    conn.commit()
-    row = conn.execute("SELECT status, review_reason FROM entries WHERE id=?",
-                       (dst,)).fetchone()
-    assert row["status"] == "active"
-    assert row["review_reason"] is None
-
-
-def test_archive_as_trace_clears_reason(conn):
-    entry_id = _seed_row(conn, topic="other", status="active", degrad=None)
-    conn.execute("UPDATE entries SET review_reason='人工原因',"
-                 " review_reason_code='manual' WHERE id=?", (entry_id,))
-    conn.commit()
-    row = conn.execute("SELECT * FROM entries WHERE id=?", (entry_id,)).fetchone()
-    writer.archive_as_trace(conn, row, NOW)
-    conn.commit()
-    row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
-                       " WHERE id=?", (entry_id,)).fetchone()
-    assert row["review_reason"] is None and row["review_reason_code"] is None
-
-
-def test_clarification_evolution_clears_conflict_reason(conn):
-    apply_actions(conn, "w", "u", [add_action("preference", "lang")], None,
-                  "text", "e1", NOW)
-    apply_actions(conn, "w", "u", [conflict_action("preference", "lang")], None,
-                  "text", "e2", NOW)
-    normal_id = conn.execute(
-        "SELECT id FROM entries WHERE variant='normal'").fetchone()["id"]
-    cand = full_cand("preference", "lang")
-    cand["kind"] = "clarification"
-    apply_actions(conn, "w", "u", [
-        {"op": "UPDATE", "candidate": cand, "target": ("preference", "lang")},
-    ], None, "text", "e3", NOW)
-    got = conn.execute(
-        "SELECT status, conflict_with, review_reason FROM entries WHERE id=?",
-        (normal_id,)).fetchone()
-    assert got["status"] == "active" and got["conflict_with"] is None
-    assert got["review_reason"] is None
-
-
-def test_clear_conflict_marks_clears_reason(conn):
-    from pismor.serving.purge import _clear_conflict_marks
-
-    apply_actions(conn, "w", "u", [add_action("preference", "lang")], None,
-                  "text", "e1", NOW)
-    apply_actions(conn, "w", "u", [conflict_action("preference", "lang")], None,
-                  "text", "e2", NOW)
-    conflict_id = conn.execute(
-        "SELECT id FROM entries WHERE variant='conflict'").fetchone()["id"]
-    normal_id = conn.execute(
-        "SELECT id FROM entries WHERE variant='normal'").fetchone()["id"]
-    _clear_conflict_marks(conn, "w", "u", [conflict_id])
-    conn.commit()
-    got = conn.execute(
-        "SELECT conflict_with, review_reason FROM entries WHERE id=?",
-        (normal_id,)).fetchone()
-    assert got["conflict_with"] is None
-    assert got["review_reason"] is None

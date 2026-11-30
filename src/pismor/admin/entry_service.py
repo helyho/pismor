@@ -22,7 +22,7 @@ from pismor.pipeline.safety import (
     scan_instruction,
     sensitive_cap,
 )
-from pismor.core import conflict_marks, review_reason
+from pismor.core import conflict_marks
 from pismor.core.lifecycle import (
     STATUSES, IllegalTransition, check_transition, is_tombstoned,
 )
@@ -546,22 +546,13 @@ def apply_entry_edit(
     conflict_with = (
         [taboo_conflict["id"]] if taboo_conflict is not None else None
     )
-    if status == "pending_review":
-        if row["status"] == "pending_review" and row["review_reason_code"]:
-            review_reason_code, review_reason_text = (
-                row["review_reason_code"], row["review_reason"])
-        else:
-            review_reason_code, review_reason_text = review_reason.build(
-                review_reason.MANUAL)
-    else:
-        review_reason_code, review_reason_text = None, None
     current = conn.execute(
         "UPDATE entries SET dimension=?, topic=?, confidence=?,"
         " status=?, body=?, summary=?, degraded_reason=?, archived_at=?,"
         " superseded_by=?,"
         " topic_new=CASE WHEN ? THEN topic_new ELSE NULL END,"
         " conflict_with=CASE WHEN ? THEN ? ELSE conflict_with END,"
-        " variant=?, variant_seq=?, review_reason=?, review_reason_code=?, updated_at=?"
+        " variant=?, variant_seq=?, updated_at=?"
         " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
         (
             new_dimension, new_topic, confidence, status,
@@ -570,7 +561,7 @@ def apply_entry_edit(
             1 if keep_topic_new else 0,
             1 if conflict_with is not None else 0,
             conflict_marks.encode(conflict_with) if conflict_with is not None else None,
-            variant, variant_seq, review_reason_text, review_reason_code, now,
+            variant, variant_seq, now,
             user_source, user_id, entry_id, expected_version,
         ),
     )

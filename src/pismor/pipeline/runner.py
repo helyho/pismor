@@ -41,8 +41,7 @@ _TS_MAX_PAST = timedelta(days=365)
 
 _PENDING_COLS = ("user_source,user_id,dimension,topic,id,variant,variant_seq,confidence,"
                  "status,body,summary,created_at,updated_at,last_reinforced_at,degraded_reason,"
-                 "superseded_by,topic_new,conflict_with,reinforcements,archived_at,"
-                 "review_reason,review_reason_code")
+                 "superseded_by,topic_new,conflict_with,reinforcements,archived_at")
 
 
 class TombstonedSkip(Exception):
@@ -298,15 +297,13 @@ def _settle_pair(conn, us, uid, pair_rows, applied_keys, now) -> None:
                         "skip illegal transition %s -> degraded for %s", row["status"], row["id"])
                     continue
                 conn.execute(
-                    "UPDATE entries SET conflict_with=NULL, review_reason=NULL,"
-                    " review_reason_code=NULL, updated_at=?,"
+                    "UPDATE entries SET conflict_with=NULL, updated_at=?,"
                     " status='degraded', degraded_reason='conflict_lost'"
                     " WHERE id=?", (now, row["id"]))
             else:
                 # 胜出方/被回答覆盖/taboo 侧：清残留互标，保持 active
                 conn.execute(
-                    "UPDATE entries SET conflict_with=NULL, review_reason=NULL,"
-                    " review_reason_code=NULL, updated_at=?"
+                    "UPDATE entries SET conflict_with=NULL, updated_at=?"
                     " WHERE id=? AND conflict_with IS NOT NULL", (now, row["id"]))
             writer.resolve_conflicts(conn, us, uid, row["id"], now,
                                      revive=True, clear_pending=False,
@@ -339,12 +336,11 @@ def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
                 entry_id = new_id()
                 conn.execute(
                     f"INSERT INTO entries ({_PENDING_COLS})"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (us, uid, c["dimension"], c["topic"], entry_id,
                      "normal", 0, c["confidence"], "pending_review", c["body"],
                      c["summary"] or "", now, now, now, None, None,
-                     c.get("topic_new"), None, 0, None,
-                     c.get("review_reason"), c.get("review_reason_code")))
+                     c.get("topic_new"), None, 0, None))
                 conn.execute(
                     "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,"
                     " quote,kind) VALUES (?,?,?,?,?,?,?)",

@@ -48,7 +48,6 @@ CREATE TABLE IF NOT EXISTS entries (
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   last_reinforced_at TEXT NOT NULL,
   degraded_reason TEXT, superseded_by TEXT, topic_new TEXT,
-  review_reason TEXT, review_reason_code TEXT,
   conflict_with TEXT, reinforcements INTEGER NOT NULL DEFAULT 0, archived_at TEXT,
   last_seen_at TEXT,
   -- 同一用户/维度/主题下，每种形态任意条数；normal 只能一条（seq 固定 0）
@@ -217,11 +216,6 @@ def init_schema(conn: sqlite3.Connection, vec_dimensions: int | None,
         # 旧版本的删除是硬删除，存量 tombstone 的数据已不存在，统一标记为已彻底删除，
         # 避免升级后把它们显示成“可恢复”。
         conn.execute("UPDATE tombstones SET purged_at=deleted_at WHERE purged_at IS NULL")
-    entry_columns = {row["name"] for row in conn.execute("PRAGMA table_info(entries)")}
-    if "review_reason" not in entry_columns:
-        conn.execute("ALTER TABLE entries ADD COLUMN review_reason TEXT")
-    if "review_reason_code" not in entry_columns:
-        conn.execute("ALTER TABLE entries ADD COLUMN review_reason_code TEXT")
     # mem_fts 分词器一致性：配置与建索引时不符 → 全量重建（切换 jieba/bigram 生效）
     name = _tokenizer.current()
     row = conn.execute("SELECT value FROM fts_meta WHERE key='tokenizer'").fetchone()

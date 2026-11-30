@@ -2,7 +2,9 @@
 import pytest
 
 from pismor.pipeline.safety import (
+    has_cjk,
     has_sensitive_detail,
+    is_topic_slug,
     normalize_topic,
     quote_is_negated,
     scan_instruction,
@@ -45,3 +47,19 @@ def test_topics_near():
     assert topics_near("phone", "phone call") is True
     assert topics_near("phone call", "phone, hangup") is True
     assert topics_near("a", "b") is False
+
+
+def test_topic_slug_contract():
+    assert is_topic_slug("weekend_hiking") is True
+    assert is_topic_slug("hobby") is True
+    assert is_topic_slug("a_b_c_d") is True
+    assert is_topic_slug("Weekend_Hiking") is False
+    assert is_topic_slug("weekend hiking") is False
+    assert is_topic_slug("周末爬山") is False
+    assert is_topic_slug("weekend-hiking") is False
+    assert is_topic_slug("") is False
+
+
+def test_has_cjk():
+    assert has_cjk("户外爱好（周末爬山）") is True
+    assert has_cjk("weekend_hiking") is False

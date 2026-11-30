@@ -4,8 +4,9 @@ Candidate 键固定：dimension/topic/body/summary/confidence/kind/quote/topic_n
 orphan 候选额外带 status="orphan_topic"（dimension 占位 "orphan"）。
 
 词表硬约束（spec §7/§8）：
-- dimension 合法但 topic ∉ 该维度 topics → 非 taboo 转 orphan（topic_new 必填，topic 用
-  topic_new 作观察区键）；taboo 维度词表外候选强制人工队列（force_review），不得自动建桶。
+- dimension 合法但 topic ∉ 该维度 topics → 非 taboo 转 orphan（topic_new 必须是英文
+  slug，topic 用 topic_new 作观察区键；中文 topic_new 转人工复核）；taboo 维度词表外
+  候选强制人工队列（force_review），不得自动建桶。
 - summary 在出口截断到 20 字（spec §5）。
 """
 import logging
@@ -15,8 +16,8 @@ import re
 from pismor.llm.prompts import (CLARIFY_EXTRACT_SYSTEM, CLARIFY_EXTRACT_USER,
                          EXTRACT_CONVERSATION, EXTRACT_TEXT, MAX_BODY)
 from pismor.pipeline.normalize import NormalizedEvent
-from pismor.pipeline.safety import (has_sensitive_detail, normalize_topic,
-                             scan_instruction, sensitive_cap)
+from pismor.pipeline.safety import (has_sensitive_detail, is_topic_slug,
+                             normalize_topic, scan_instruction, sensitive_cap)
 
 logger = logging.getLogger("mem.extractor")
 
@@ -163,6 +164,9 @@ def _to_candidate(raw: dict, taxonomy, *, max_body: int = MAX_BODY) -> dict | No
                 topic = topic_new  # 观察区键用 topic_new（同主题复现复用一行）
         else:
             status, topic_new = None, None
+    # 观察区键必须是英文 slug；LLM 仍输出中文时转人工复核，由复核台归一后再进观察区。
+    if dimension == "orphan" and not is_topic_slug(topic_new):
+        force_review = True
     body = str(raw.get("body") or "")
     quote = str(raw.get("quote") or "")
     summary = str(raw.get("summary") or "")

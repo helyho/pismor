@@ -29,6 +29,21 @@ SENSITIVE_DETAIL_RE = re.compile(r"\d+号|\d+栋|确诊|处方")
 # taboo 条目 quote 必须含否定词（spec §9 文件级 invariant）
 NEGATION_RE = re.compile(r"不|别|禁|勿|拒绝|无需|避免|没有")
 
+# 观察区 topic_new 规范：英文 slug（小写字母/数字/下划线，1–4 段），如 weekend_hiking。
+# 中文只允许出现在 topic_aliases；topic_new 出现中文即转人工复核（不污染 active）。
+TOPIC_SLUG_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+){0,3}$")
+CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def is_topic_slug(value) -> bool:
+    """topic_new 是否为合法英文 slug。"""
+    return bool(TOPIC_SLUG_RE.match(str(value or "").strip()))
+
+
+def has_cjk(value) -> bool:
+    """是否含中日韩统一表意文字（用于识别中文 topic）。"""
+    return bool(CJK_RE.search(str(value or "")))
+
 
 def normalize_topic(taxonomy, dimension: str, topic: str) -> str:
     """别名归一到 canonical topic（先归一再判词表），词表外 → ValueError。

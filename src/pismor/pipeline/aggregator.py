@@ -306,11 +306,12 @@ def _apply_orphan_decision(conn, taxonomy, auto_activate, now, stats, appends, p
     if is_merge:
         stats["merged"] += n
         if n:
-            alias_edit = plan_topic_alias(
-                taxonomy, dim, _bare_topic(topic_new, taxonomy), topic)
-            if alias_edit is not None:
-                appends.append(alias_edit)
-                stats["aliases_added"] += len(alias_edit["aliases"])
+            bare = _bare_topic(topic_new, taxonomy)
+            if _alias_worthy(bare):
+                alias_edit = plan_topic_alias(taxonomy, dim, bare, topic)
+                if alias_edit is not None:
+                    appends.append(alias_edit)
+                    stats["aliases_added"] += len(alias_edit["aliases"])
 
 
 def _topic_is_sensitive(dim, topic):
@@ -390,6 +391,11 @@ def _physically_drop(conn, rows, *, require_statuses=None):
         )
 
 
+def _alias_worthy(text: str) -> bool:
+    """裸主题只有中文说法才值得做别名；英文 slug 是 canonical 形态，写别名会污染映射。"""
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text or "")
+
+
 def _bare_topic(topic_new: str, taxonomy) -> str:
     """topic_new 形如 "<dim>/<裸主题>"；仅首段是已知维度时剥前缀，否则整串当别名。"""
     head, sep, tail = (topic_new or "").partition("/")
@@ -414,7 +420,8 @@ def _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends, extra_aliase
                  "expect": {"dimension": dim, "topic": topic, "kind": "inferred"}},
     }
     alias_map = {}
-    bare_edit = plan_topic_alias(taxonomy, dim, _bare_topic(topic_new, taxonomy), topic)
+    bare = _bare_topic(topic_new, taxonomy)
+    bare_edit = plan_topic_alias(taxonomy, dim, bare, topic) if _alias_worthy(bare) else None
     if bare_edit is not None:
         alias_map.update(bare_edit["aliases"])
     for alias in extra_aliases or ():

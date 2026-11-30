@@ -446,3 +446,33 @@ def test_edit_body_limit_follows_config(tmp_path):
     res = client.patch(
         "/admin/api/entries", json=_payload(entry_id=entry_id, body=long_body))
     assert res.status_code == 200, res.text
+
+
+def test_edit_to_pending_review_writes_manual_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, dimension="preference", topic="style")
+    res = client.patch("/admin/api/entries",
+                       json=_payload(eid, status="pending_review"))
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
+                           " WHERE id=?", (eid,)).fetchone()
+    assert row["review_reason_code"] == "manual"
+    assert "人工转入待复核" in row["review_reason"]
+
+
+def test_edit_out_of_pending_review_clears_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, dimension="preference", topic="style",
+                            status="pending_review")
+        conn.execute("UPDATE entries SET review_reason='自动抽取',"
+                     " review_reason_code='gate_low_confidence' WHERE id=?", (eid,))
+        conn.commit()
+    res = client.patch("/admin/api/entries", json=_payload(eid, status="active"))
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
+                           " WHERE id=?", (eid,)).fetchone()
+    assert row["review_reason"] is None and row["review_reason_code"] is None

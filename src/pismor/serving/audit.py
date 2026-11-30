@@ -17,6 +17,7 @@ run_audit 只读；标记动作由 flag_violations 显式执行（spec §6 审�
 """
 
 from pismor.core import conflict_marks
+from pismor.core import review_reason
 from pismor.core.lifecycle import IllegalTransition, check_transition, is_tombstoned
 from pismor.core.keys import display_key
 from pismor.llm.prompts import INSTRUCTION_RE
@@ -193,11 +194,14 @@ def flag_violations(conn, violations: list[dict], now: str) -> int:
                 check_transition("audit", row["status"], "pending_review")
             except IllegalTransition:
                 continue
+            reason_code, reason_text = review_reason.build("audit:" + v["rule"])
             cur = conn.execute(
-                "UPDATE entries SET status='pending_review', updated_at=?"
+                "UPDATE entries SET status='pending_review', updated_at=?,"
+                " review_reason=?, review_reason_code=?"
                 " WHERE user_source=? AND user_id=? AND id=?"
                 " AND status='active' AND updated_at=?",
-                (now, e["user_source"], e["user_id"], e["id"], row["updated_at"]))
+                (now, reason_text, reason_code,
+                 e["user_source"], e["user_id"], e["id"], row["updated_at"]))
             if cur.rowcount == 0:
                 continue
             conn.execute(

@@ -64,6 +64,9 @@ def _insert_entry(
     updated_at=VERSION,
     variant="normal",
     variant_seq=0,
+    confidence=0.9,
+    review_reason=None,
+    review_reason_code=None,
 ):
     degraded_reason = None
     archived_at = None
@@ -76,11 +79,12 @@ def _insert_entry(
         "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
         "status,body,summary,created_at,updated_at,last_reinforced_at,degraded_reason,"
         "superseded_by,topic_new,conflict_with,reinforcements,archived_at,"
-        "variant,variant_seq)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (user_source, user_id, dimension, topic, entry_id, 0.9, status,
+        "variant,variant_seq,review_reason,review_reason_code)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (user_source, user_id, dimension, topic, entry_id, confidence, status,
          body, summary, updated_at, updated_at, updated_at, degraded_reason, None, None,
-         conflict_with, 0, archived_at, variant, variant_seq),
+         conflict_with, 0, archived_at, variant, variant_seq,
+         review_reason, review_reason_code),
     )
     conn.commit()
     return entry_id
@@ -480,3 +484,109 @@ def test_rekey_avoids_variant_seq_collisions(tmp_path):
     # trace 归档行保留原键，历史证据不被改写
     assert sorted((r["variant"], r["variant_seq"]) for r in old_rows) == [
         ("trace", 1)]
+
+
+def test_confirm_clears_review_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="style")
+        conn.execute("UPDATE entries SET review_reason='自动抽取',"
+                     " review_reason_code='gate_low_confidence' WHERE id=?", (eid,))
+        conn.commit()
+    res = _decide(client, eid, None)
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
+                           " WHERE id=?", (eid,)).fetchone()
+    assert row["review_reason"] is None and row["review_reason_code"] is None
+
+
+def test_rekey_clears_review_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, dimension="taboo", topic="不要表格", body="不要用表格")
+        _add_source(conn, eid)
+        conn.execute("UPDATE entries SET review_reason='人工转入',"
+                     " review_reason_code='manual' WHERE id=?", (eid,))
+        conn.commit()
+    res = _decide(client, eid, "format")
+    assert res.status_code == 200 and res.json()["rekeyed_to"] == "format"
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
+                           " WHERE id=?", (eid,)).fetchone()
+    assert row["review_reason"] is None and row["review_reason_code"] is None
+
+
+def test_confirm_snapshot_clears_review_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, topic="style", status="active", body="新值")
+        snap = _insert_entry(conn, topic="style", status="pending_review",
+                             body="旧值", variant="snapshot", variant_seq=1)
+        conn.execute("UPDATE entries SET review_reason='旧快照',"
+                     " review_reason_code='superseded' WHERE id=?", (snap,))
+        conn.commit()
+    res = _decide(client, snap, None)
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT variant, status, review_reason, review_reason_code"
+                           " FROM entries WHERE id=?", (snap,)).fetchone()
+    assert row["variant"] == "trace" and row["status"] == "archived"
+    assert row["review_reason"] is None and row["review_reason_code"] is None
+
+
+def test_queue_derives_reason_for_legacy_rows(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, topic="legacy", confidence=0.7)
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "gate_low_confidence"
+    assert item["review_reason"]
+
+
+def test_queue_prefers_stored_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, topic="stored", confidence=0.7,
+                      review_reason="人工原因", review_reason_code="manual")
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "manual"
+    assert item["review_reason"] == "人工原因"
+
+
+def test_queue_derives_audit_reason_for_legacy_rows(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="auditcase", confidence=0.9)
+        conn.execute(
+            "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,ts,note,entry_version)"
+            " VALUES (?,?,?,'flagged','audit',?,?,?)",
+            (eid, "webchat", "u1", VERSION, "instruction_pattern", VERSION))
+        conn.commit()
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "audit:instruction_pattern"
+    assert item["review_reason"] == "审计命中：正文包含指令模式"
+
+
+def test_queue_derives_inferred_reason_for_legacy_rows(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="inferredcase", confidence=0.9)
+        conn.execute(
+            "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (eid, "webchat", "u1", "message", "m1", "原话", "inferred"))
+        conn.commit()
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "gate_inferred"
+
+
+def test_detail_hides_reason_after_confirm(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="style", confidence=0.7)
+    _decide(client, eid, None)
+    res = client.get("/admin/api/review/entry", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid})
+    assert res.status_code == 200
+    assert res.json()["entry"]["review_reason"] is None

@@ -563,7 +563,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               <span>置信 {{ item.confidence.toFixed(2) }}</span>
               <span>{{ formatDateTime(item.entry_version) }}</span>
             </div>
-            <div v-if="item.note" class="queue-note">{{ item.note }}</div>
+            <div v-if="item.review_reason" class="queue-reason">
+              <span class="queue-reason-label">入队原因</span>{{ item.review_reason }}
+            </div>
+            <div v-else-if="item.note" class="queue-note">{{ item.note }}</div>
           </div>
         </div>
         <el-pagination
@@ -673,6 +676,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             </el-descriptions-item>
             <el-descriptions-item label="更新时间" :span="2">
               {{ formatDateTime(detail.entry.updated_at) }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="detail.entry.review_reason" label="进入复核原因" :span="2">
+              {{ detail.entry.review_reason }}
             </el-descriptions-item>
             <el-descriptions-item v-if="detail.entry.degraded_reason" label="降级原因" :span="2">
               {{ detail.entry.degraded_reason }}
@@ -866,6 +872,22 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   margin-top: 4px;
   color: #b45309;
   font-size: 12px;
+}
+
+.queue-reason {
+  margin-top: 6px;
+  color: #b45309;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.queue-reason-label {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #fef3c7;
+  font-weight: 600;
 }
 
 .queue-pager {

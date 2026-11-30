@@ -40,6 +40,8 @@ export interface ReviewQueueItem {
   variant: string
   entry_version: string
   note: string | null
+  review_reason: string | null
+  review_reason_code: string | null
 }
 
 export interface ReviewQueue {
@@ -81,6 +83,8 @@ export interface ReviewEntry {
   conflict_marks: string[]
   reinforcements: number
   archived_at: string | null
+  review_reason: string | null
+  review_reason_code: string | null
   /** null = 向量未启用；false = 缺失；true = 已建立 */
   has_vector?: boolean | null
 }

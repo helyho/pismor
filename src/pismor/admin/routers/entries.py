@@ -110,6 +110,8 @@ def entry_detail(
             user_source=user_source,
             user_id=user_id,
             entry_id=entry_id,
+            auto_min=settings.gate.auto_min,
+            inferred_cap=settings.gate.inferred_cap,
         )
     if detail is None:
         raise HTTPException(status_code=404, detail="entry not found")

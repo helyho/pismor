@@ -64,6 +64,9 @@ def _insert_entry(
     updated_at=VERSION,
     variant="normal",
     variant_seq=0,
+    confidence=0.9,
+    review_reason=None,
+    review_reason_code=None,
 ):
     degraded_reason = None
     archived_at = None
@@ -76,11 +79,12 @@ def _insert_entry(
         "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
         "status,body,summary,created_at,updated_at,last_reinforced_at,degraded_reason,"
         "superseded_by,topic_new,conflict_with,reinforcements,archived_at,"
-        "variant,variant_seq)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (user_source, user_id, dimension, topic, entry_id, 0.9, status,
+        "variant,variant_seq,review_reason,review_reason_code)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (user_source, user_id, dimension, topic, entry_id, confidence, status,
          body, summary, updated_at, updated_at, updated_at, degraded_reason, None, None,
-         conflict_with, 0, archived_at, variant, variant_seq),
+         conflict_with, 0, archived_at, variant, variant_seq,
+         review_reason, review_reason_code),
     )
     conn.commit()
     return entry_id
@@ -529,3 +533,22 @@ def test_confirm_snapshot_clears_review_reason(tmp_path):
                            " FROM entries WHERE id=?", (snap,)).fetchone()
     assert row["variant"] == "trace" and row["status"] == "archived"
     assert row["review_reason"] is None and row["review_reason_code"] is None
+
+
+def test_queue_derives_reason_for_legacy_rows(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, topic="legacy", confidence=0.7)
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "gate_low_confidence"
+    assert item["review_reason"]
+
+
+def test_queue_prefers_stored_reason(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_entry(conn, topic="stored", confidence=0.7,
+                      review_reason="人工原因", review_reason_code="manual")
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "manual"
+    assert item["review_reason"] == "人工原因"

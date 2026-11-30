@@ -263,3 +263,15 @@ def test_write_pending_continues_after_sqlite_error(conn):
     assert n == 2
     topics = {r["topic"] for r in conn.execute("SELECT topic FROM entries").fetchall()}
     assert topics == {"a", "c"}
+
+
+def test_write_pending_persists_review_reason(conn):
+    cand = _pending_cand("style")
+    cand["review_reason_code"] = "gate_low_confidence"
+    cand["review_reason"] = "自动抽取：置信度 0.70 未达自动入档阈值 0.85"
+    runner._write_pending(conn, "w", "u", [cand], "text", "e1", NOW)
+    row = conn.execute(
+        "SELECT review_reason, review_reason_code FROM entries"
+        " WHERE status='pending_review'").fetchone()
+    assert row["review_reason_code"] == "gate_low_confidence"
+    assert "0.70" in row["review_reason"]

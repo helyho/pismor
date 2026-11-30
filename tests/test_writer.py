@@ -945,3 +945,42 @@ def test_archive_as_trace_clears_reason(conn):
     row = conn.execute("SELECT review_reason, review_reason_code FROM entries"
                        " WHERE id=?", (entry_id,)).fetchone()
     assert row["review_reason"] is None and row["review_reason_code"] is None
+
+
+def test_clarification_evolution_clears_conflict_reason(conn):
+    apply_actions(conn, "w", "u", [add_action("preference", "lang")], None,
+                  "text", "e1", NOW)
+    apply_actions(conn, "w", "u", [conflict_action("preference", "lang")], None,
+                  "text", "e2", NOW)
+    normal_id = conn.execute(
+        "SELECT id FROM entries WHERE variant='normal'").fetchone()["id"]
+    cand = full_cand("preference", "lang")
+    cand["kind"] = "clarification"
+    apply_actions(conn, "w", "u", [
+        {"op": "UPDATE", "candidate": cand, "target": ("preference", "lang")},
+    ], None, "text", "e3", NOW)
+    got = conn.execute(
+        "SELECT status, conflict_with, review_reason FROM entries WHERE id=?",
+        (normal_id,)).fetchone()
+    assert got["status"] == "active" and got["conflict_with"] is None
+    assert got["review_reason"] is None
+
+
+def test_clear_conflict_marks_clears_reason(conn):
+    from pismor.serving.purge import _clear_conflict_marks
+
+    apply_actions(conn, "w", "u", [add_action("preference", "lang")], None,
+                  "text", "e1", NOW)
+    apply_actions(conn, "w", "u", [conflict_action("preference", "lang")], None,
+                  "text", "e2", NOW)
+    conflict_id = conn.execute(
+        "SELECT id FROM entries WHERE variant='conflict'").fetchone()["id"]
+    normal_id = conn.execute(
+        "SELECT id FROM entries WHERE variant='normal'").fetchone()["id"]
+    _clear_conflict_marks(conn, "w", "u", [conflict_id])
+    conn.commit()
+    got = conn.execute(
+        "SELECT conflict_with, review_reason FROM entries WHERE id=?",
+        (normal_id,)).fetchone()
+    assert got["conflict_with"] is None
+    assert got["review_reason"] is None

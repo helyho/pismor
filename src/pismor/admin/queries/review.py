@@ -126,10 +126,19 @@ def get_entry_detail(
     if row is None:
         return None
     entry = dict(row)
-    code, text = review_reason.derive_reason(
-        conn, entry, auto_min=auto_min, inferred_cap=inferred_cap)
-    entry["review_reason"] = text
-    entry["review_reason_code"] = code
+    in_queue = (
+        entry["status"] == "pending_review"
+        or (entry["variant"] == "conflict"
+            and entry["status"] in ("active", "degraded")
+            and bool(entry["conflict_with"])))
+    if in_queue:
+        code, text = review_reason.derive_reason(
+            conn, entry, auto_min=auto_min, inferred_cap=inferred_cap)
+        entry["review_reason"] = text
+        entry["review_reason_code"] = code
+    else:
+        entry["review_reason"] = None
+        entry["review_reason_code"] = None
     marks = conflict_marks.decode_or_empty(row["conflict_with"])
     entry["conflict_marks"] = marks
     # None = 向量表未启用，False = 缺失，True = 已建立；供详情抽屉展示与重建入口判断

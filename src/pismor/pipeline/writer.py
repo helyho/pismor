@@ -264,7 +264,8 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
     # 规范行原地覆盖新值；id/topic/variant 不变，引用无需迁移
     conn.execute(
         "UPDATE entries SET body=?,summary=?,confidence=?,status='active',degraded_reason=NULL,"
-        "superseded_by=NULL,topic_new=NULL,conflict_with=NULL,updated_at=?,last_reinforced_at=? "
+        "superseded_by=NULL,topic_new=NULL,conflict_with=NULL,"
+        "review_reason=NULL,review_reason_code=NULL,updated_at=?,last_reinforced_at=? "
         "WHERE user_source=? AND user_id=? AND id=? AND variant=?",
         (c["body"], c["summary"], new_confidence, now, now, us, uid, old["id"],
          VARIANT_NORMAL))

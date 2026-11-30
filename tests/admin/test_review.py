@@ -552,3 +552,41 @@ def test_queue_prefers_stored_reason(tmp_path):
     item = client.get("/admin/api/review/queue").json()["items"][0]
     assert item["review_reason_code"] == "manual"
     assert item["review_reason"] == "人工原因"
+
+
+def test_queue_derives_audit_reason_for_legacy_rows(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="auditcase", confidence=0.9)
+        conn.execute(
+            "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,ts,note,entry_version)"
+            " VALUES (?,?,?,'flagged','audit',?,?,?)",
+            (eid, "webchat", "u1", VERSION, "instruction_pattern", VERSION))
+        conn.commit()
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "audit:instruction_pattern"
+    assert item["review_reason"] == "审计命中：正文包含指令模式"
+
+
+def test_queue_derives_inferred_reason_for_legacy_rows(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="inferredcase", confidence=0.9)
+        conn.execute(
+            "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (eid, "webchat", "u1", "message", "m1", "原话", "inferred"))
+        conn.commit()
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "gate_inferred"
+
+
+def test_detail_hides_reason_after_confirm(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="style", confidence=0.7)
+    _decide(client, eid, None)
+    res = client.get("/admin/api/review/entry", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid})
+    assert res.status_code == 200
+    assert res.json()["entry"]["review_reason"] is None

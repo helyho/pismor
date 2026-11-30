@@ -102,7 +102,7 @@ def derive_reason(
     if _get(row, "dimension") == "orphan":
         return build(GATE_ORPHAN)
 
-    entry_id = _get(row, "id")
+    entry_id = _get(row, "id") or _get(row, "entry_id")
     user_source = _get(row, "user_source")
     user_id = _get(row, "user_id")
     hit = conn.execute(

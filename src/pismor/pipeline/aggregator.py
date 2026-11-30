@@ -376,7 +376,8 @@ def _archive(conn, now):
             archive_as_trace(conn, row, now)
         else:
             conn.execute(
-                "UPDATE entries SET status='archived', archived_at=?, updated_at=?"
+                "UPDATE entries SET status='archived', archived_at=?,"
+                " review_reason=NULL, review_reason_code=NULL, updated_at=?"
                 " WHERE id=?", (now, now, row["id"]))
     return len(rows)
 

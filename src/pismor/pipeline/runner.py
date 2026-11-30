@@ -298,13 +298,15 @@ def _settle_pair(conn, us, uid, pair_rows, applied_keys, now) -> None:
                         "skip illegal transition %s -> degraded for %s", row["status"], row["id"])
                     continue
                 conn.execute(
-                    "UPDATE entries SET conflict_with=NULL, updated_at=?,"
+                    "UPDATE entries SET conflict_with=NULL, review_reason=NULL,"
+                    " review_reason_code=NULL, updated_at=?,"
                     " status='degraded', degraded_reason='conflict_lost'"
                     " WHERE id=?", (now, row["id"]))
             else:
                 # 胜出方/被回答覆盖/taboo 侧：清残留互标，保持 active
                 conn.execute(
-                    "UPDATE entries SET conflict_with=NULL, updated_at=?"
+                    "UPDATE entries SET conflict_with=NULL, review_reason=NULL,"
+                    " review_reason_code=NULL, updated_at=?"
                     " WHERE id=? AND conflict_with IS NOT NULL", (now, row["id"]))
             writer.resolve_conflicts(conn, us, uid, row["id"], now,
                                      revive=True, clear_pending=False,

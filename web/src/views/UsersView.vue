@@ -15,7 +15,7 @@ const auth = useAuthStore()
 const tab = ref<'users' | 'tombstones'>('users')
 
 const page = ref(1)
-const pageSize = ref(50)
+const pageSize = ref(20)
 const qInput = ref('')
 const q = ref('')
 const order = ref<'recent' | 'oldest' | 'entries'>('recent')

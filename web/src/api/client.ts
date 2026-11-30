@@ -2,6 +2,8 @@ import type {
   EntryCreatePayload,
   EntryCreateResult,
   EntryValidateResult,
+  EntryVectorRebuildPayload,
+  EntryVectorRebuildResult,
   TopicMap,
 } from './types'
 
@@ -79,4 +81,13 @@ export function createEntry(payload: EntryCreatePayload): Promise<EntryCreateRes
 
 export function listEntryTopics(): Promise<TopicMap> {
   return api('/entries/topics')
+}
+
+export function rebuildEntryVector(
+  payload: EntryVectorRebuildPayload,
+): Promise<EntryVectorRebuildResult> {
+  return api('/entries/vector/rebuild', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }

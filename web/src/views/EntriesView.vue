@@ -17,7 +17,7 @@ const queryClient = useQueryClient()
 const router = useRouter()
 
 const page = ref(1)
-const pageSize = ref(50)
+const pageSize = ref(20)
 const qInput = ref('')
 const q = ref('')
 const dimension = ref('')
@@ -355,7 +355,7 @@ onBeforeUnmount(() => {
             </el-button>
           </template>
         </el-table-column>
-        <el-table-column label="变体" width="110">
+        <el-table-column label="形态" width="110">
           <template #default="{ row }">{{ row.variant }} #{{ row.variant_seq }}</template>
         </el-table-column>
         <el-table-column prop="summary" label="摘要" min-width="260" show-overflow-tooltip />

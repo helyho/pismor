@@ -7,7 +7,7 @@ import type { AdminAudit, AdminAuditFacets, AdminAuditList } from '@/api/types'
 import { formatDateTime } from '@/utils/format'
 
 const page = ref(1)
-const pageSize = ref(50)
+const pageSize = ref(20)
 const action = ref('')
 const actor = ref('')
 const target = ref('')
@@ -125,7 +125,7 @@ onMounted(load)
         <el-pagination
           :current-page="page"
           :page-size="pageSize"
-          :page-sizes="[50, 100]"
+          :page-sizes="[20, 50, 100]"
           :total="total"
           layout="total, sizes, prev, pager, next"
           @current-change="onPage"

@@ -26,7 +26,7 @@ const router = useRouter()
 const route = useRoute()
 
 const page = ref(1)
-const pageSize = ref(50)
+const pageSize = ref(20)
 const dimension = ref('')
 const source = ref('')
 const userId = ref('')
@@ -646,8 +646,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               </el-button>
             </el-descriptions-item>
             <el-descriptions-item label="维度">{{ detail.entry.dimension }}</el-descriptions-item>
-            <el-descriptions-item label="变体">{{ detail.entry.variant }}</el-descriptions-item>
-            <el-descriptions-item label="变体序号">{{ detail.entry.variant_seq }}</el-descriptions-item>
+            <el-descriptions-item label="形态">{{ detail.entry.variant }}</el-descriptions-item>
+            <el-descriptions-item label="形态序号">{{ detail.entry.variant_seq }}</el-descriptions-item>
             <el-descriptions-item label="主题">
               <el-select
                 v-if="detail.allowed_topics.length"

@@ -296,10 +296,10 @@ messages = [
 复核队列与判定只在管理后台提供（`/admin/api/review/*`），公开 API 不暴露复核入口；后台当前为本地管理员占位，未接真实认证。
 
 ```bash
-curl -s "http://127.0.0.1:8300/admin/api/review/queue?page=1&page_size=50"
+curl -s "http://127.0.0.1:8300/admin/api/review/queue?page=1&page_size=20"
 ```
 
-返回 `{"items": [...], "total": N, "page": 1, "page_size": 50}`，包含 `pending_review` 行与未消解的矛盾双存行。关键字段：
+返回 `{"items": [...], "total": N, "page": 1, "page_size": 20}`，包含 `pending_review` 行与未消解的矛盾双存行。关键字段：
 
 - `entry_id`：条目稳定行键（32 字符 hex，如 `9f1c2d3e4b5a6789012345678abcdef0`），不是 `dimension_topic` 拼接值；直接使用队列返回的值
 - `entry_version`：条目 `updated_at`，判定时的 CAS 版本

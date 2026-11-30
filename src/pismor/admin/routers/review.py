@@ -28,7 +28,7 @@ router = APIRouter(prefix="/admin/api/review", tags=["admin-review"])
 def queue(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
+    page_size: int = Query(20, ge=1, le=200),
     dimension: str | None = None,
     user_source: str | None = None,
     user_id: str | None = None,

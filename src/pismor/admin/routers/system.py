@@ -68,7 +68,7 @@ def audit_facets(
 @router.get("/audit", response_model=AdminAuditListOut)
 def audit(
     request: Request,
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
     actor: str | None = None,
     action: str | None = None,

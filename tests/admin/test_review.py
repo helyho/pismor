@@ -120,6 +120,11 @@ def test_queue_filters_and_pagination(tmp_path):
     assert res.json()["total"] == 1
     assert res.json()["items"][0]["user_id"] == "u2"
 
+    # 不传 page_size 时默认每页 20 条
+    res = client.get("/admin/api/review/queue")
+    assert res.json()["page_size"] == 20
+    assert len(res.json()["items"]) == 3
+
     res = client.get(
         "/admin/api/review/queue",
         params={"user_source": "webchat", "user_id": "u1", "entry_id": "preference_a"},

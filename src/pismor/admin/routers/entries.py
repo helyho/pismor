@@ -34,12 +34,15 @@ from pismor.admin.schemas import (
     EntryFacetsOut,
     EntryListOut,
     EntryValidateOut,
+    EntryVectorRebuildIn,
+    EntryVectorRebuildOut,
     ReviewDetailOut,
 )
 from pismor.core.db import get_conn
 from pismor.core.keys import display_key
 from pismor.pipeline import writer
 from pismor.pipeline.resolver import LlmUnavailable
+from pismor.serving import vector_rebuild
 
 
 logger = logging.getLogger("mem.admin.entries")
@@ -51,7 +54,7 @@ router = APIRouter(prefix="/admin/api/entries", tags=["admin-entries"])
 def entries(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
+    page_size: int = Query(20, ge=1, le=200),
     dimension: str | None = None,
     status: str | None = None,
     user_source: str | None = None,
@@ -254,6 +257,43 @@ def edit_entry(
         "updated_at": result["updated_at"],
         "warnings": result["warnings"],
     }
+
+
+@router.post("/vector/rebuild", response_model=EntryVectorRebuildOut)
+def rebuild_vector(
+    payload: EntryVectorRebuildIn,
+    request: Request,
+    principal=Depends(require("memory.write")),
+):
+    """单条重建向量：按当前正文重算，补齐缺失或覆盖旧向量。"""
+    settings = get_settings(request)
+    embedder = getattr(request.app.state, "embedder", None)
+    with closing(get_conn(settings.db_path)) as conn:
+        user_source, user_id = resolve_keys(conn, payload.user_source, payload.user_id)
+        try:
+            result = vector_rebuild.reembed_entry(
+                conn,
+                embedder,
+                user_source=user_source,
+                user_id=user_id,
+                entry_id=payload.entry_id,
+            )
+        except vector_rebuild.VectorUnavailable as exc:
+            status_code = {"not_found": 404, "embed_failed": 502}.get(exc.reason, 409)
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    record_admin_audit_safe(
+        settings.db_path,
+        principal,
+        "entry.vector.rebuild",
+        payload.entry_id,
+        {
+            "user_source": user_source,
+            "user_id": user_id,
+            "had_vector": result["had_vector"],
+            "body_chars": result["body_chars"],
+        },
+    )
+    return {"ok": True, **result}
 
 
 def _sha256(text: str | None) -> str | None:

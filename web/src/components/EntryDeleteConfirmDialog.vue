@@ -96,7 +96,7 @@ function excerpt(text: string): string {
         <el-descriptions-item label="状态">
           {{ statusLabel(preview.target.status) }}
         </el-descriptions-item>
-        <el-descriptions-item label="变体">
+        <el-descriptions-item label="形态">
           {{ preview.target.variant }} #{{ preview.target.variant_seq }}
         </el-descriptions-item>
         <el-descriptions-item label="更新时间" :span="2">
@@ -112,7 +112,7 @@ function excerpt(text: string): string {
           以下 {{ cascaded.length }} 条同维度同主题的冲突副本将一并删除
         </div>
         <el-table :data="cascaded" size="small" border max-height="240">
-          <el-table-column label="变体" width="110">
+          <el-table-column label="形态" width="110">
             <template #default="{ row }">
               {{ row.variant }} #{{ row.variant_seq }}
             </template>

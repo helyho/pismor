@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
+import { ElMessage } from 'element-plus'
 
-import { api } from '@/api/client'
+import { api, ApiError, rebuildEntryVector } from '@/api/client'
 import type { ReviewDetail } from '@/api/types'
 import { formatDateTime } from '@/utils/format'
 
@@ -51,6 +52,52 @@ const query = useQuery<ReviewDetail>({
 })
 
 const detail = computed(() => query.data.value)
+const rebuilding = ref(false)
+
+// has_vector: null = 向量未启用；false = 缺失；true = 已建立
+const embeddingEnabled = computed(() => {
+  const value = detail.value?.entry.has_vector
+  return value === true || value === false
+})
+const vectorLabel = computed(() => {
+  const value = detail.value?.entry.has_vector
+  if (value === true) return '已建立'
+  if (value === false) return '缺失'
+  return '未启用'
+})
+const vectorTagType = computed(() => {
+  const value = detail.value?.entry.has_vector
+  if (value === true) return 'success' as const
+  if (value === false) return 'warning' as const
+  return 'info' as const
+})
+
+function errorText(value: unknown): string {
+  if (value instanceof ApiError) {
+    const info = value.detail as any
+    if (typeof info === 'string') return info
+    if (info?.message) return String(info.message)
+  }
+  return value instanceof Error ? value.message : String(value)
+}
+
+async function rebuildVector(): Promise<void> {
+  if (!props.target || rebuilding.value) return
+  rebuilding.value = true
+  try {
+    const result = await rebuildEntryVector({
+      user_source: props.target.user_source,
+      user_id: props.target.user_id,
+      entry_id: props.target.entry_id,
+    })
+    ElMessage.success(result.had_vector ? '向量已重建' : '向量已补齐')
+    await query.refetch()
+  } catch (error) {
+    ElMessage.error(`向量重建失败：${errorText(error)}`)
+  } finally {
+    rebuilding.value = false
+  }
+}
 
 const statusLabels: Record<string, string> = {
   pending_review: '待复核',
@@ -129,9 +176,12 @@ function goUser(): void {
         </el-descriptions-item>
         <el-descriptions-item label="维度">{{ detail.entry.dimension }}</el-descriptions-item>
         <el-descriptions-item label="主题">{{ detail.entry.topic }}</el-descriptions-item>
-        <el-descriptions-item label="变体">{{ detail.entry.variant }}</el-descriptions-item>
-        <el-descriptions-item label="变体序号">{{ detail.entry.variant_seq }}</el-descriptions-item>
+        <el-descriptions-item label="形态">{{ detail.entry.variant }}</el-descriptions-item>
+        <el-descriptions-item label="形态序号">{{ detail.entry.variant_seq }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusLabel(detail.entry.status) }}</el-descriptions-item>
+        <el-descriptions-item label="向量">
+          <el-tag size="small" :type="vectorTagType">{{ vectorLabel }}</el-tag>
+        </el-descriptions-item>
         <el-descriptions-item label="置信度">{{ detail.entry.confidence.toFixed(2) }}</el-descriptions-item>
         <el-descriptions-item label="强化次数">{{ detail.entry.reinforcements }}</el-descriptions-item>
         <el-descriptions-item label="最近强化">
@@ -188,6 +238,14 @@ function goUser(): void {
 
       <div v-if="editable" class="drawer-actions">
         <el-button type="primary" @click="emit('edit')">编辑记忆</el-button>
+        <el-button
+          :loading="rebuilding"
+          :disabled="!embeddingEnabled"
+          :title="embeddingEnabled ? '' : '嵌入服务未启用'"
+          @click="rebuildVector"
+        >
+          重建向量
+        </el-button>
       </div>
     </template>
   </el-drawer>

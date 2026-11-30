@@ -33,7 +33,7 @@ router = APIRouter(prefix="/admin/api/users", tags=["admin-users"])
 def users(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
+    page_size: int = Query(20, ge=1, le=200),
     q: str | None = None,
     user_source: str | None = None,
     order: Literal["recent", "oldest", "entries"] = "recent",
@@ -51,7 +51,7 @@ def users(
 def tombstones(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
+    page_size: int = Query(20, ge=1, le=200),
     q: str | None = None,
     _principal=Depends(require("memory.read")),
 ):

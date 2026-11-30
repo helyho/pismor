@@ -114,6 +114,9 @@ def get_entry_detail(
     entry = dict(row)
     marks = conflict_marks.decode_or_empty(row["conflict_with"])
     entry["conflict_marks"] = marks
+    # None = 向量表未启用，False = 缺失，True = 已建立；供详情抽屉展示与重建入口判断
+    from pismor.pipeline.writer import entry_has_vector
+    entry["has_vector"] = entry_has_vector(conn, entry_id)
 
     sources = [
         dict(source)

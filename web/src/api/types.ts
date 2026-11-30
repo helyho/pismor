@@ -81,6 +81,21 @@ export interface ReviewEntry {
   conflict_marks: string[]
   reinforcements: number
   archived_at: string | null
+  /** null = 向量未启用；false = 缺失；true = 已建立 */
+  has_vector?: boolean | null
+}
+
+export interface EntryVectorRebuildPayload {
+  user_source: string
+  user_id: string
+  entry_id: string
+}
+
+export interface EntryVectorRebuildResult {
+  ok: boolean
+  id: string
+  had_vector: boolean | null
+  body_chars: number
 }
 
 export interface ReviewSource {

@@ -88,6 +88,21 @@ class ReviewEntryOut(BaseModel):
     conflict_marks: list[str] = Field(default_factory=list)
     reinforcements: int
     archived_at: str | None = None
+    # None = 向量表未启用（embedding.enabled=false）；False = 缺失；True = 已建立
+    has_vector: bool | None = None
+
+
+class EntryVectorRebuildIn(BaseModel):
+    user_source: str
+    user_id: str
+    entry_id: str
+
+
+class EntryVectorRebuildOut(BaseModel):
+    ok: bool = True
+    id: str
+    had_vector: bool | None = None
+    body_chars: int = 0
 
 
 class ReviewSourceOut(BaseModel):

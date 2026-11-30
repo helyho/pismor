@@ -39,7 +39,7 @@
 
 ### 1.2 状态集合
 
-`status` 只有五种（DB CHECK 强制）：
+`status` 只有五种（`entries` 约束触发器强制）：
 
 `pending_review`、`orphan_topic`、`active`、`degraded`、`archived`。
 
@@ -546,7 +546,7 @@ AND julianday(updated_at) < julianday(now) - 180
 - 词表写回前会备份到 `backup.root/config`；
 - `job_runs` 记录开始/结束、是否成功、统计 JSON 与错误；
 - 服务启动时执行 `PRAGMA integrity_check`，非 `ok` 拒绝启动。
-- schema 版本检查（`core/db.py` 的 `SCHEMA_VERSION`，当前 v3）：库中已有 `entries` 表且 `PRAGMA user_version` 低于当前版本时直接 `RuntimeError`，不做迁移，需删除数据库文件重建（如 `rm data/index.db*`）。`variant` 重构不迁移历史数据。
+- schema 版本检查（`core/db.py` 的 `SCHEMA_VERSION`，当前 v4）：库中已有 `entries` 表且 `PRAGMA user_version` 低于 3 时直接 `RuntimeError`，不做迁移，需删除数据库文件重建（如 `rm data/index.db*`）；v1/v2 的 `variant` 重构不迁移历史数据。v3 库启动时自动重建 `entries` 去掉 DDL `CHECK`（保留 rowid 与数据，FTS 全量校准），无需删库。
 
 ---
 

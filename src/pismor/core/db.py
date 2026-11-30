@@ -7,7 +7,9 @@ from pismor.core import fts as _fts
 from pismor.core import tokenizer as _tokenizer
 
 # 2 = variant 重构（id 与 topic 解耦，同主题多形态共存）。不迁移 v1 数据。
-SCHEMA_VERSION = 3
+# 4 = entries 去掉 DDL CHECK，改由触发器维护：SQLite 无法 ALTER 增删 CHECK，
+#     规则变更只能重建表；触发器每次启动 DROP+CREATE，规则可随代码演进。
+SCHEMA_VERSION = 4
 
 
 def _fts_terms(summary):
@@ -33,16 +35,15 @@ def get_conn(path: Path, check_same_thread: bool = True) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS entries (
+# entries 列定义单一来源：建新表与 v3→v4 重建共用，避免两处漂移。
+_ENTRIES_COLUMNS_SQL = """
   user_source TEXT NOT NULL, user_id TEXT NOT NULL,
   dimension TEXT NOT NULL, topic TEXT NOT NULL,
   id TEXT PRIMARY KEY,
-  variant TEXT NOT NULL DEFAULT 'normal'
-    CHECK (variant IN ('normal','conflict','trace','snapshot')),
+  variant TEXT NOT NULL DEFAULT 'normal',
   variant_seq INTEGER NOT NULL DEFAULT 0,
   confidence REAL NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('pending_review','orphan_topic','active','degraded','archived')),
+  status TEXT NOT NULL,
   body TEXT NOT NULL,
   summary TEXT NOT NULL,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -52,14 +53,13 @@ CREATE TABLE IF NOT EXISTS entries (
   conflict_with TEXT, reinforcements INTEGER NOT NULL DEFAULT 0, archived_at TEXT,
   last_seen_at TEXT,
   -- 同一用户/维度/主题下，每种形态任意条数；normal 只能一条（seq 固定 0）
-  UNIQUE (user_source, user_id, dimension, topic, variant, variant_seq),
-  CHECK (variant <> 'normal' OR variant_seq = 0),
-  CHECK (variant <> 'trace' OR status = 'archived'),
-  CHECK (variant <> 'snapshot' OR status = 'pending_review'),
-  CHECK (variant <> 'normal' OR status <> 'archived'),
-  CHECK (variant <> 'conflict' OR status IN ('active','degraded','archived')),
-  CHECK (variant <> 'trace' OR (degraded_reason IS 'superseded' AND archived_at IS NOT NULL))
-);
+  -- 枚举与跨字段组合规则由 ENTRY_CONSTRAINT_TRIGGERS 维护（不用 CHECK：
+  -- SQLite 无法 ALTER 增删 CHECK，改规则必须重建表）。
+  UNIQUE (user_source, user_id, dimension, topic, variant, variant_seq)
+"""
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS entries ({_ENTRIES_COLUMNS_SQL});
 CREATE TABLE IF NOT EXISTS sources (
   seq INTEGER PRIMARY KEY,
   entry_id TEXT, user_source TEXT, user_id TEXT,
@@ -153,6 +153,55 @@ CREATE TRIGGER IF NOT EXISTS trg_mem_fts_ad AFTER DELETE ON entries BEGIN
 END;
 """
 
+# 条目约束触发器：替代原 DDL 里的 CHECK。
+# 每次 init_schema 先 DROP 再 CREATE，规则随代码演进，无需重建 entries；
+# RAISE(ABORT) 抛 sqlite3.IntegrityError，现有写入路径的异常捕获不变。
+ENTRY_CONSTRAINT_TRIGGERS = """
+DROP TRIGGER IF EXISTS trg_entries_enum_bi;
+DROP TRIGGER IF EXISTS trg_entries_enum_bu;
+DROP TRIGGER IF EXISTS trg_entries_combo_bi;
+DROP TRIGGER IF EXISTS trg_entries_combo_bu;
+
+CREATE TRIGGER trg_entries_enum_bi BEFORE INSERT ON entries
+WHEN NEW.variant NOT IN ('normal','conflict','trace','snapshot')
+  OR NEW.status NOT IN ('pending_review','orphan_topic','active','degraded','archived')
+BEGIN
+  SELECT RAISE(ABORT, 'entries.variant/status 非法枚举');
+END;
+
+CREATE TRIGGER trg_entries_enum_bu BEFORE UPDATE OF variant, status ON entries
+WHEN NEW.variant NOT IN ('normal','conflict','trace','snapshot')
+  OR NEW.status NOT IN ('pending_review','orphan_topic','active','degraded','archived')
+BEGIN
+  SELECT RAISE(ABORT, 'entries.variant/status 非法枚举');
+END;
+
+CREATE TRIGGER trg_entries_combo_bi BEFORE INSERT ON entries
+WHEN (NEW.variant = 'normal' AND NEW.variant_seq <> 0)
+  OR (NEW.variant = 'normal' AND NEW.status = 'archived')
+  OR (NEW.variant = 'trace' AND NEW.status <> 'archived')
+  OR (NEW.variant = 'trace'
+      AND (NEW.degraded_reason IS NOT 'superseded' OR NEW.archived_at IS NULL))
+  OR (NEW.variant = 'snapshot' AND NEW.status <> 'pending_review')
+  OR (NEW.variant = 'conflict' AND NEW.status NOT IN ('active','degraded','archived'))
+BEGIN
+  SELECT RAISE(ABORT, 'entries.variant/status 组合非法');
+END;
+
+CREATE TRIGGER trg_entries_combo_bu
+BEFORE UPDATE OF variant, variant_seq, status, degraded_reason, archived_at ON entries
+WHEN (NEW.variant = 'normal' AND NEW.variant_seq <> 0)
+  OR (NEW.variant = 'normal' AND NEW.status = 'archived')
+  OR (NEW.variant = 'trace' AND NEW.status <> 'archived')
+  OR (NEW.variant = 'trace'
+      AND (NEW.degraded_reason IS NOT 'superseded' OR NEW.archived_at IS NULL))
+  OR (NEW.variant = 'snapshot' AND NEW.status <> 'pending_review')
+  OR (NEW.variant = 'conflict' AND NEW.status NOT IN ('active','degraded','archived'))
+BEGIN
+  SELECT RAISE(ABORT, 'entries.variant/status 组合非法');
+END;
+"""
+
 
 # vec0 每个分区默认按 1024 行预分配 chunk：用户条目数远小于此会造成 10 倍空间放大。
 # 128 适配「每用户 100~200 条」的典型分布，实测 1024 维约 5 KB/行。
@@ -196,19 +245,54 @@ def _ensure_embeddings(conn: sqlite3.Connection, dimensions: int, chunk_size: in
                  (str(dimensions),))
 
 
+_ENTRIES_COLUMNS = (
+    "user_source, user_id, dimension, topic, id, variant, variant_seq,"
+    " confidence, status, body, summary, created_at, updated_at,"
+    " last_reinforced_at, degraded_reason, superseded_by, topic_new,"
+    " review_reason, review_reason_code, conflict_with, reinforcements,"
+    " archived_at, last_seen_at"
+)
+
+
+def _migrate_entries_drop_checks(conn: sqlite3.Connection) -> None:
+    """v3 → v4：去掉 entries 的 DDL CHECK。
+
+    SQLite 没有 ALTER TABLE DROP CONSTRAINT，改 CHECK 只能重建表。重建保留
+    rowid（mem_fts 以 rowid 关联），索引与 FTS 触发器由随后的 SCHEMA 重建。
+    """
+    with conn:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(entries)")}
+        if "review_reason" not in cols:
+            conn.execute("ALTER TABLE entries ADD COLUMN review_reason TEXT")
+        if "review_reason_code" not in cols:
+            conn.execute("ALTER TABLE entries ADD COLUMN review_reason_code TEXT")
+        conn.execute("DROP TABLE IF EXISTS entries_new")
+        conn.execute(f"CREATE TABLE entries_new ({_ENTRIES_COLUMNS_SQL})")
+        conn.execute(
+            f"INSERT INTO entries_new(rowid, {_ENTRIES_COLUMNS})"
+            f" SELECT rowid, {_ENTRIES_COLUMNS} FROM entries")
+        conn.execute("DROP TABLE entries")
+        conn.execute("ALTER TABLE entries_new RENAME TO entries")
+
+
 def init_schema(conn: sqlite3.Connection, vec_dimensions: int | None,
                 *, chunk_size: int = EMBEDDING_CHUNK_SIZE) -> None:
-    # v1 库（无 variant 列）会被 CREATE TABLE IF NOT EXISTS 静默保留，
+    # v1/v2 库（无 variant 列）会被 CREATE TABLE IF NOT EXISTS 静默保留，
     # 随后所有写入都会错列；这里在动表之前硬拒绝，避免半迁移状态。
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     has_entries = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").fetchone()
-    if has_entries and version < SCHEMA_VERSION:
+    if has_entries and version < 3:
         raise RuntimeError(
             "entries schema v1 与当前版本不兼容（variant 重构不迁移历史数据）。"
             "请删除数据库文件后重建，例如：rm data/index.db*"
         )
+    migrated_entries = False
+    if has_entries and version == 3:
+        _migrate_entries_drop_checks(conn)
+        migrated_entries = True
     conn.executescript(SCHEMA)
+    conn.executescript(ENTRY_CONSTRAINT_TRIGGERS)
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     # 旧库升级：tombstones 增加 purged_at（软删除/彻底删除双态）
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(tombstones)")}
@@ -231,6 +315,8 @@ def init_schema(conn: sqlite3.Connection, vec_dimensions: int | None,
     elif row["value"] != name:
         _fts.rebuild(conn)
         conn.execute("UPDATE fts_meta SET value=? WHERE key='tokenizer'", (name,))
+    elif migrated_entries:
+        _fts.rebuild(conn)  # 重建表后强制校准 rowid → mem_fts 映射
     # 行数漂移兜底（手工删改/异常中断）：不符即重建，低频启动路径代价可接受
     ne, nf = conn.execute(
         "SELECT (SELECT count(*) FROM entries), (SELECT count(*) FROM mem_fts)").fetchone()

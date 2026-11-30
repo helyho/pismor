@@ -211,7 +211,7 @@ def apply_review_decision(
                 "review_reason=NULL", "review_reason_code=NULL", "updated_at=?"]
         args = [new_status, now]
         if snapshot:
-            # 同一条 UPDATE 同时改 variant/seq/status，满足表级 CHECK
+            # 同一条 UPDATE 同时改 variant/seq/status，满足表级约束触发器
             sets += ["variant='normal'", "variant_seq=0"]
         cur = conn.execute(
             "UPDATE entries SET {} WHERE user_source=? AND user_id=? AND id=?"

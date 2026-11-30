@@ -17,20 +17,18 @@ def seed_entry(conn, us="w", uid="u", dimension="preference", topic="lang",
                force=False):
     """审计测试直接造行：绕过写入器以构造写入器拒绝的非法组合。
 
-    轨迹行不插证据行（审计对 trace 豁免 quote_required）；force 跳过表级 CHECK。
+    轨迹行不插证据行（审计对 trace 豁免 quote_required）；force 删掉约束触发器
+    后造非法组合（ignore_check_constraints 只作用于 CHECK，管不到触发器）。
     """
     entry_id = f"{dimension}_{topic}_{uid}"
     if force:
-        conn.execute("PRAGMA ignore_check_constraints=ON")
-    try:
-        conn.execute(
-            f"INSERT INTO entries ({_ENTRY_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (us, uid, dimension, topic, entry_id, variant, variant_seq, confidence,
-             status, body, body[:20], NOW, NOW, NOW, degraded_reason, topic_new,
-             conflict_with, 0, archived_at))
-    finally:
-        if force:
-            conn.execute("PRAGMA ignore_check_constraints=OFF")
+        conn.execute("DROP TRIGGER IF EXISTS trg_entries_enum_bi")
+        conn.execute("DROP TRIGGER IF EXISTS trg_entries_combo_bi")
+    conn.execute(
+        f"INSERT INTO entries ({_ENTRY_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (us, uid, dimension, topic, entry_id, variant, variant_seq, confidence,
+         status, body, body[:20], NOW, NOW, NOW, degraded_reason, topic_new,
+         conflict_with, 0, archived_at))
     if variant == "trace":
         return entry_id
     conn.execute(

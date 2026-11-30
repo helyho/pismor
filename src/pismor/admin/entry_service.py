@@ -516,14 +516,14 @@ def apply_entry_edit(
         writer.VARIANT_NORMAL, writer.VARIANT_SNAPSHOT,
     ):
         # 归档必为 trace：normal 让出唯一槽位；snapshot 也必须离开 pending 形态，
-        # 否则 CHECK(variant<>'normal' OR status<>'archived') 或 snapshot→pending 违规。
+        # 否则触发 trg_entries_combo（normal 不得 archived / snapshot 必 pending）。
         variant = writer.VARIANT_TRACE
         variant_seq = writer._next_variant_seq(
             conn, user_source, user_id, new_dimension, new_topic, variant)
         reason = "superseded"
     elif status != "archived" and variant == writer.VARIANT_TRACE:
-        # 归档统一为 trace 形态：编辑恢复时改回规范行，否则违反
-        # CHECK(variant='trace' → status='archived')；同键已有 normal 行时
+        # 归档统一为 trace 形态：编辑恢复时改回规范行，否则触发
+        # trg_entries_combo（trace 必 archived）；同键已有 normal 行时
         # check_entry_edit 已用 conflicts 拦下（ok=False），不会撞唯一键。
         variant, variant_seq = writer.VARIANT_NORMAL, 0
     elif status != "pending_review" and variant == writer.VARIANT_SNAPSHOT:

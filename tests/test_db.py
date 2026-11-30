@@ -69,3 +69,18 @@ def test_schema_rejects_inconsistent_trace_rows(conn, over):
     """轨迹行必须 archived + reason=superseded + archived_at 非空。"""
     with pytest.raises(sqlite3.IntegrityError):
         _insert(conn, **over)
+
+
+def test_init_schema_adds_review_reason_columns(tmp_path):
+    db = tmp_path / "old.db"
+    c = get_conn(db)
+    init_schema(c, vec_dimensions=None)
+    c.execute("ALTER TABLE entries DROP COLUMN review_reason")
+    c.execute("ALTER TABLE entries DROP COLUMN review_reason_code")
+    c.commit()
+    c.close()
+
+    c2 = get_conn(db)
+    init_schema(c2, vec_dimensions=None)
+    cols = {r["name"] for r in c2.execute("PRAGMA table_info(entries)")}
+    assert {"review_reason", "review_reason_code"} <= cols

@@ -21,14 +21,13 @@ from pismor.pipeline.safety import (
     quote_is_negated,
     scan_instruction,
     sensitive_cap,
-    topics_near,
 )
 from pismor.core import conflict_marks
 from pismor.core.lifecycle import (
     STATUSES, IllegalTransition, check_transition, is_tombstoned,
 )
 from pismor.pipeline import writer
-from pismor.pipeline.resolver import neighbor_candidates, neighbor_conflict
+from pismor.pipeline.conflict import judge_with_taboo
 
 
 # 键字段长度上限（与 core/schemas.py 的 source/user_ref max_length 一致）
@@ -241,37 +240,18 @@ def find_same_key(
     return dict(row) if row else None
 
 
-def find_near_taboo(
-    conn, user_source: str, user_id: str, dimension: str, topic: str,
-) -> dict | None:
-    """近似 taboo 行：存活（active/degraded）、normal/conflict 形态、topics_near
-    匹配且 topic 不同；取第一条；无 → None。taboo 维度自身不查。"""
-    if dimension == "taboo":
-        return None
-    for row in conn.execute(
-        f"SELECT {_conflict_columns()} FROM entries"
-        " WHERE user_source=? AND user_id=? AND dimension='taboo'"
-        " AND status IN ('active','degraded') AND variant IN ('normal','conflict')",
-        (user_source, user_id),
-    ):
-        if row["topic"] != topic and topics_near(topic, row["topic"]):
-            return dict(row)
-    return None
+def find_conflicting_taboo(
+    conn, user_source: str, user_id: str, candidate: dict, llm,
+    *, strict: bool = True,
+):
+    """存活 taboo 中与候选语义互斥的第一条。
 
-
-def find_same_topic_taboo(
-    conn, user_source: str, user_id: str, dimension: str, topic: str,
-) -> dict | None:
-    """同 (user, topic) 的存活 taboo 规范行；与 writer._find_taboo 同口径。"""
-    if dimension == "taboo":
-        return None
-    row = conn.execute(
-        f"SELECT {_conflict_columns()} FROM entries"
-        " WHERE user_source=? AND user_id=? AND dimension='taboo' AND topic=?"
-        " AND variant='normal' AND status IN ('active','degraded')",
-        (user_source, user_id, topic),
-    ).fetchone()
-    return dict(row) if row else None
+    同 topic / 近似 topic / canonical 不同名统一交给 ``pipeline.conflict`` 的
+    LLM 批量判定；只有内容真正互斥才返回对端行。
+    """
+    return judge_with_taboo(
+        conn, user_source, user_id, candidate, llm, strict=strict,
+    )
 
 
 def check_entry_create(
@@ -334,6 +314,7 @@ def check_entry_edit(
     degraded_reason: str | None = None,
     expected_version: str | None = None,
     max_body_chars: int = 200,
+    llm=None,
 ) -> dict:
     errors: list[str] = []
     codes: list[str] = []
@@ -418,15 +399,23 @@ def check_entry_edit(
     taboo_conflict = None
     predicted_status = None
     if key_changed and status != "archived" and new_dimension != "taboo":
-        taboo = find_same_topic_taboo(
-            conn, user_source, user_id, new_dimension, new_topic,
+        source_quote = conn.execute(
+            "SELECT quote FROM sources WHERE user_source=? AND user_id=? AND entry_id=?"
+            " ORDER BY rowid DESC LIMIT 1",
+            (user_source, user_id, entry_id),
+        ).fetchone()
+        candidate = {
+            "dimension": new_dimension,
+            "topic": new_topic,
+            "summary": summary,
+            "body": body,
+            "quote": (source_quote["quote"] if source_quote else "") or "（编辑）",
+        }
+        taboo = find_conflicting_taboo(
+            conn, user_source, user_id, candidate, llm, strict=True,
         )
-        if taboo is None:
-            taboo = find_near_taboo(
-                conn, user_source, user_id, new_dimension, new_topic,
-            )
         if taboo is not None:
-            taboo_conflict = {"id": taboo["id"], "topic": taboo["topic"]}
+            taboo_conflict = {"id": taboo.id, "topic": taboo.topic}
             predicted_status = "degraded"
             confidence = confidence * 0.8
             warnings.append("命中禁忌冲突，将按降级状态保存（置信度 ×0.8）")
@@ -474,6 +463,7 @@ def apply_entry_edit(
     vector: list[float] | None = None,
     vector_requested: bool = False,
     max_body_chars: int = 200,
+    llm=None,
 ) -> dict:
     checked = check_entry_edit(
         conn, taxonomy,
@@ -481,7 +471,7 @@ def apply_entry_edit(
         new_dimension=new_dimension, new_topic=new_topic,
         confidence=confidence, status=status, summary=summary, body=body,
         degraded_reason=degraded_reason, expected_version=expected_version,
-        max_body_chars=max_body_chars,
+        max_body_chars=max_body_chars, llm=llm,
     )
     if not checked["ok"]:
         return {
@@ -686,10 +676,9 @@ def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
     均由路由映射状态码并留痕。调用方负责 audit（本函数不审计、不 commit
     之外的连接操作——apply_actions 自带事务）。
 
-    冲突决策顺序：近似 taboo（topics_near，代码级恒胜）→ CONFLICT(("taboo", …))；
-    对端维度有候选行（taboo↔preference）→ neighbor_conflict(strict=True)，
-    LLM 判互斥 → CONFLICT(对端键)；同 topic taboo 不进 CONFLICT——writer._add
-    内部处理（新行 degraded ×0.8、conflict_lost）；否则 ADD。
+    冲突决策：``pipeline.conflict.judge_with_taboo`` 收集对端维度全部 active 规范行
+    （同 topic / 近似 / canonical 不同名一视同仁），批量一次 LLM 判内容是否互斥；
+    互斥 → CONFLICT(对端键)，否则 ADD。同 topic 不再自动降级。
     """
     # 键先归一：校验内部会 strip，但查重与落库必须用同一份值，否则
     # " preference " 能建出第二行并绕过 taboo 恒胜比较。
@@ -730,16 +719,12 @@ def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
         "confidence": float(confidence),
         "kind": "explicit",  # 手工录入按显式证据，避开 inferred_cap 0.8
     }
-    near = find_near_taboo(conn, user_source, user_id, dimension, normalized)
-    if near is not None:
+    target = find_conflicting_taboo(
+        conn, user_source, user_id, candidate, llm, strict=True,
+    )
+    if target is not None:
         action = {"op": "CONFLICT", "candidate": candidate,
-                  "target": ("taboo", near["topic"])}
-    elif neighbor_candidates(conn, user_source, user_id, dimension):
-        target = neighbor_conflict(conn, user_source, user_id, candidate, llm,
-                                   strict=True)
-        action = ({"op": "CONFLICT", "candidate": candidate, "target": target}
-                  if target is not None
-                  else {"op": "ADD", "candidate": candidate})
+                  "target": (target.dimension, target.topic)}
     else:
         action = {"op": "ADD", "candidate": candidate}
 
@@ -749,7 +734,8 @@ def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
 
     try:
         applied = writer.apply_actions(conn, user_source, user_id, [action],
-                                       embedder, "admin_manual", origin_ref, now)
+                                       embedder, "admin_manual", origin_ref, now,
+                                       llm=llm, preflight=False)
     except sqlite3.IntegrityError:
         # 并发同键竞态：另一请求在本请求 find_same_key 之后先落库同一四元组。
         # 重新查询给 409 带上 existing；条目未重复写入。

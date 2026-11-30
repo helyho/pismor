@@ -28,6 +28,7 @@ import sqlite3
 from pismor.core import conflict_marks
 from pismor.core.lifecycle import IllegalTransition, check_transition
 from pismor.llm.embedder import EmbedUnavailable, l2_normalize
+from pismor.pipeline import conflict
 from pismor.core.keys import (
     VARIANT_CONFLICT, VARIANT_NORMAL, VARIANT_SNAPSHOT, VARIANT_TRACE,
     new_id,
@@ -60,26 +61,35 @@ def _check_transition(old_status, new_status):
 
 
 def apply_actions(conn, user_source, user_id, actions, embedder, origin_type, origin_ref, now,
-                  *, revive_min_confidence: float = REVIVE_MIN_CONFIDENCE):
+                  *, revive_min_confidence: float = REVIVE_MIN_CONFIDENCE, llm=None,
+                  preflight: bool = True):
     """单事务应用 Action 列表。
 
     返回真正落库的 action 列表。嵌入在事务开始前完成（批量一次，失败逐条重试）。
     revive_min_confidence 为 degraded → active 的复活门槛（管线传 gate.auto_min）。
+    llm 用于同批 ADD 的语义互斥预判；None 时按退化规则（同 topic 恒胜、近似视为冲突）。
+    preflight=False 供调用方已完成冲突判定时跳过重复 LLM 调用（admin 手工录入）。
     """
-    # taboo 优先：同批双新增时 taboo 行先落库，preference 行处理时查询可见 → 恒胜降级
+    # taboo 优先：同批双新增时 taboo 行先落库，preference 预判命中后可直接关联
     ordered = sorted(actions, key=lambda a: a.get("candidate", {}).get("dimension") != "taboo")
     precomputed = _precompute_vectors(conn, embedder, ordered)
+    # 事务外做 LLM 预判：写事务内不发起网络 IO
+    preflight_map = (
+        conflict.preflight_actions(conn, user_source, user_id, ordered, llm)
+        if preflight else {}
+    )
     vectors: list[tuple[str, str]] = []  # (四元组合成键, 嵌入文本)
     applied = []
     with conn:
-        for action in ordered:
+        for index, action in enumerate(ordered):
             c = action.get("candidate") or {}
             if "confidence" in c:
                 _conf = float(c.get("confidence") or 0)
                 # F6: 防御层——NaN 使复活门槛 `conf < min` 恒 False，超界值污染装配排序
                 c["confidence"] = min(1.0, max(0.0, _conf)) if math.isfinite(_conf) else 0.0
             if _apply_one(conn, user_source, user_id, action, origin_type, origin_ref, now,
-                          vectors, revive_min_confidence):
+                          vectors, revive_min_confidence,
+                          mutex_target=preflight_map.get(index)):
                 applied.append(action)
         _write_vectors(conn, user_source, user_id, vectors, precomputed)
     return applied
@@ -127,9 +137,13 @@ def _precompute_vectors(conn, embedder, actions):
 
 
 def _apply_one(conn, us, uid, action, origin_type, origin_ref, now, vectors,
-               revive_min_confidence=REVIVE_MIN_CONFIDENCE) -> bool:
+               revive_min_confidence=REVIVE_MIN_CONFIDENCE, *, mutex_target=None) -> bool:
     op, c = action["op"], action["candidate"]
     if op == "ADD":
+        if mutex_target is not None:
+            target = _resolve_mutex_target(conn, us, uid, mutex_target)
+            if target is not None:
+                return _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors)
         return _add(conn, us, uid, c, now, origin_type, origin_ref, vectors)
     if op == "UPDATE":
         return _update(conn, us, uid, c, action["target"], now, origin_type, origin_ref, vectors,
@@ -162,30 +176,28 @@ def _find_taboo(conn, us, uid, c):
         (us, uid, c["topic"], VARIANT_NORMAL)).fetchone()
 
 
+def _resolve_mutex_target(conn, us, uid, target):
+    """把互斥目标解析为 (dimension, topic)：同批候选按刚落库的规范行查 id。"""
+    if not target.in_batch:
+        return (target.dimension, target.topic)
+    row = conn.execute(
+        "SELECT dimension, topic FROM entries WHERE user_source=? AND user_id=?"
+        " AND dimension=? AND topic=? AND variant=? AND status IN ('active','degraded')",
+        (us, uid, target.dimension, target.topic, VARIANT_NORMAL)).fetchone()
+    return (row["dimension"], row["topic"]) if row is not None else None
+
+
 def _add(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
     if not c.get("quote"):
         return False  # 硬约束（spec §5）：无 quote 的条目拒绝入库
-    taboo = _find_taboo(conn, us, uid, c)
-    if taboo:
-        # taboo 恒胜：preference 新行以 conflict 变体落库（degraded/conflict_lost），
-        # taboo 行只补标记；不再生成 normal+degraded 的伪冲突行。
-        status, reason, confidence = "degraded", "conflict_lost", c["confidence"] * 0.8
-        conflict_ids = [taboo["id"]]
-        variant = VARIANT_CONFLICT
-        seq = _next_variant_seq(conn, us, uid, c["dimension"], c["topic"],
-                                VARIANT_CONFLICT)
-    else:
-        status, reason, confidence = "active", None, c["confidence"]
-        conflict_ids = None
-        variant, seq = VARIANT_NORMAL, 0
-    entry_id = _insert_entry(conn, us, uid, c, status=status, now=now, origin_type=origin_type,
-                             origin_ref=origin_ref, confidence=confidence,
-                             degraded_reason=reason, conflict_with=conflict_ids,
-                             variant=variant, variant_seq=seq)
+    # 冲突预判已在 apply_actions 事务外完成；ADD 就是纯 ADD，不再按同 topic 自动降级。
+    entry_id = _insert_entry(conn, us, uid, c, status="active", now=now,
+                             origin_type=origin_type, origin_ref=origin_ref,
+                             confidence=c["confidence"], degraded_reason=None,
+                             conflict_with=None,
+                             variant=VARIANT_NORMAL, variant_seq=0)
     if entry_id:
         vectors.append((entry_id, c["body"]))
-        if taboo:
-            _append_conflict_mark(conn, taboo, entry_id)
     return bool(entry_id)
 
 

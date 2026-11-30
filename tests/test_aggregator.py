@@ -674,7 +674,7 @@ def test_daily_opens_merge_task_only_over_threshold(conn, taxonomy):
     assert rows[0]["taboo_count"] == 41
     proposal = json.loads(rows[0]["proposal_json"])
     assert "不要表格" in proposal["free_topics"]
-    assert "output_format" in proposal["allowed_topics"]
+    assert "format" in proposal["allowed_topics"]
     # 幂等：再跑一轮不重复建单，只刷新计数
     run_daily(conn, taxonomy, FakeLLM(), auto_activate=False, now=NOW,
               taboo_merge_threshold=40)

@@ -12,23 +12,19 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
     sensitive: false              # true/partial/false；敏感主题不自动启用
     guidance: |                   # 抽取提示词；原样注入抽取 System Prompt（单行化后须 ≤200 字符）
       仅限用户明确的否定性表述(不要/别再/拒绝/别); 推断的"可能不喜欢"归 preference。
-      quote 须含否定词。topic 为被禁对象的类别: output_format=输出形式(表格/公式/emoji/列表);
+      quote 须含否定词。topic 为被禁对象的类别: format=输出形式(表格/公式/emoji/列表);
       tone=语气(别太正式/别客套); action=行为(别解释/别总结); tool=工具/库/CLI/编程语言;
       topic_area=话题领域(别聊某话题)。
     topics:                                                  # 主题白名单；auto_activate 可运行期追加
-      - output_format
+      - format
       - tone
       - action
       - topic_area
       - tool
     disabled_topics: []          # 停用主题：仍保留在 topics 中，但不再接收新条目；存量条目保留，审计不隔离
     topic_aliases:               # 自由 topic → 白名单 canonical；抽取时命中即改写（收敛碎片）
-      表格: output_format
-      不要表格: output_format
-      不要emoji: output_format
-      不要列表: output_format
-      不要公式: output_format
-      不要代码块: output_format
+      输出格式: format
+      格式: format
       语气: tone
       别客套: tone
       别太正式: tone
@@ -38,6 +34,7 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
       别解释: action
       别总结: action
 
+      不要表格: format
   - key: identity
     name: 身份
     priority: 1
@@ -175,7 +172,7 @@ invariants:  # 文档性不变量；当前版本不参与运行逻辑
 
 regression_cases:  # 回归样例；仅测试读取
   - quote: "别再给我生成 Excel 公式了, 用 Python"
-    expect: {dimension: taboo, topic: output_format, kind: explicit}
+    expect: {dimension: taboo, topic: format, kind: explicit}
   - quote: "我女儿九月上小学"
     expect: {dimension: fact, topic: family, kind: explicit}
   - quote: "我们项目组的规范要求所有接口返回包装类"

@@ -104,7 +104,7 @@
 | 8 | `aggregator._decay` | SQL 明确 `dimension != 'taboo'`，taboo 永不因时间衰减 |
 | 9 | `aggregator._activate_orphans` / `_queue_audit` | 观察区里的 taboo 不自动删除、不自动建桶；新主题若声明为 taboo 只入人工队列，禁止运行期扩充 |
 
-补充：`runner._settle_pair` 中，澄清回答也不会把 taboo 行降级；`audit` 另有 `taboo_no_overlap` 与 `taboo_negation` 两条专门规则。
+补充：`runner._settle_pair` 中，澄清回答也不会把 taboo 行降级；跨维度语义互斥由写入链路的 `pipeline.conflict.judge_with_taboo` 判定，`audit` 不再静态比较 taboo/preference 的 topic，只保留 `taboo_negation` 等无需语义的规则。
 
 ### 3.2 词表与主题边界
 
@@ -534,7 +534,7 @@ AND julianday(updated_at) < julianday(now) - 180
 
 日批在聚合后运行 8 条只读审计规则，然后只把 `variant='normal'` 的 `active` 违规行标记为 `pending_review`：
 
-- 规则：`taboo_no_overlap`、`taboo_negation`、`conflict_with_json`、`quote_required`、`inferred_cap`、`unique_key`、`status_consistency`、`instruction_pattern`。
+- 规则：`taboo_negation`、`conflict_with_json`、`quote_required`、`inferred_cap`、`unique_key`、`status_consistency`、`instruction_pattern`。
 - 标记使用 `updated_at` CAS；写 `review_history(decision='flagged', note=规则名)`。
 - 归档行、观察区行、`variant='conflict'` 行、已删除用户不在标记范围（避免冲突变体进复核队列后撞约束并被 14 天清除）。
 
@@ -586,11 +586,10 @@ AND julianday(updated_at) < julianday(now) - 180
 
 ### 12.2 审计
 
-8 条规则的判定口径：
+7 条规则的判定口径：
 
 | 规则 | 口径 |
 |---|---|
-| `taboo_no_overlap` | taboo 与 preference 近似同主题；已裁决（preference `conflict_lost` 或互标）则排除 |
 | `taboo_negation` | taboo 的每条 quote 必须含否定词（不/别/禁/勿/拒绝/无需/避免/没有） |
 | `conflict_with_json` | 标记必须是合法 JSON 数组；坏 JSON 只报违规，不中断审计 |
 | `quote_required` | 非归档（trace）行必须至少有一条证据 |

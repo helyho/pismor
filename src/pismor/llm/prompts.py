@@ -70,7 +70,8 @@ RESOLVE_SYSTEM = """你是用户记忆条目决策器，比较同 topic 的旧�
 - UPDATE（演进）：新证据补充、推进或修正旧值的具体内容；
 - CONFLICT（矛盾）：新证据与旧值同 topic 互斥且无法用上下文解释；
 - NOOP（重复）：新候选未带来旧条目之外的信息。
-taboo 与 preference 同主题互斥时 taboo 恒胜：taboo 侧必须 UPDATE，与 taboo 相撞的 preference 侧必须 CONFLICT。
+维度不同（如 taboo 与 preference）即使 topic 同名也可以并存；只有内容真正互斥时才判 CONFLICT。
+taboo 与 preference 内容互斥时 taboo 恒胜：taboo 侧必须 UPDATE，与 taboo 相撞的 preference 侧必须 CONFLICT。
 decision 只能取 UPDATE|CONFLICT|NOOP；新增条目（库中无同 key 条目）不进入本判定，已在调用前分流。
 输出 JSON: {{"decision": "UPDATE"|"CONFLICT"|"NOOP", "reason": "…"}}；reason 引用双方原文的关键差异词。"""
 
@@ -98,6 +99,17 @@ NEIGHBOR_SYSTEM = """你是用户记忆条目语义冲突判定器。判断新�
 可并存的情况一律 conflict=false：主题无关、不同场合/对象各一条、粒度不同（如"文档要正式"与"日常可随意"恰好互补）、泛化表述与具体表述不矛盾。
 仅当语义确实互斥时输出 conflict=true，并在 reason 中引用双方原文的关键互斥词。
 输出 JSON: {{"conflict": true|false, "conflicting_with": "…", "reason": "…"}}；conflict=true 时 conflicting_with 填你指认条目的 id 标记（如 preference_style）。"""
+
+NEIGHBOR_BATCH_SYSTEM = """你是用户记忆条目语义冲突判定器。一次判断新候选与下列既有条目是否表达**互斥**的用户记忆条目——即无法同时成立的指令/偏好/事实（如"语气要正式" vs "语气要随意"、"回复要简短" vs "回复要详尽"）。
+可并存的情况一律不返回：主题无关、不同场合/对象各一条、粒度不同（如"文档要正式"与"日常可随意"恰好互补）、泛化表述与具体表述不矛盾、维度不同但内容不冲突。
+只返回真正互斥的条目 id；没有互斥返回空数组。不要因为 topic 同名就判定互斥。
+输出 JSON: {{"conflicting": ["id", …], "reason": "…"}}；reason 引用双方原文的关键互斥词。"""
+
+NEIGHBOR_BATCH_USER = """新候选（{new_label}）：
+{new_body}
+
+既有条目：
+{neighbors}"""
 
 NEIGHBOR_USER = """新候选：
 {new}

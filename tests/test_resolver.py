@@ -123,11 +123,11 @@ def test_taboo_always_wins(conn, seeded_taboo_and_pref, fake_llm_conflict):
     assert actions[1]["target"] == ("preference", "style")
 
 
-def test_preference_forced_conflict_even_if_llm_says_update(conn, seeded_taboo_and_pref):
-    # taboo 恒胜是代码级硬约束：preference 侧即使 LLM 判 UPDATE 也强制 CONFLICT
+def test_preference_update_when_llm_says_update(conn, seeded_taboo_and_pref):
+    # 同 topic 但 LLM 判演进（内容可并存）：不再被强制改成 CONFLICT
     llm = ScriptedLLM({"decision": "UPDATE", "target": [], "reason": "演进"})
     actions = resolve(conn, "w", "u", [cand("preference", "style")], llm)
-    assert actions[0]["op"] == "CONFLICT"
+    assert actions[0]["op"] == "UPDATE"
     assert actions[0]["target"] == ("preference", "style")
 
 
@@ -159,10 +159,9 @@ def test_pending_review_taboo_does_not_force_conflict(conn, seeded_taboo_and_pre
 
 
 def test_neighbor_conflict_hallucinated_id_falls_back_to_add(conn, seeded):
-    # F4: LLM 指认的 conflicting_with 不匹配任何近邻时是幻觉——
-    # 旧实现回退首行，会把无关 active 行拖进矛盾双存并降级×0.8；改为宁当轮 ADD
+    # LLM 指认的 id 不匹配任何候选时是幻觉——宁当轮 ADD，不误伤无关 active 行
     seeded("taboo", "style")
-    llm = ScriptedLLM({"conflict": True, "conflicting_with": "hallucinated_id"})
+    llm = ScriptedLLM({"conflicting": ["hallucinated_id"]})
     actions = resolve(conn, "w", "u", [cand("preference", "color")], llm)
     assert actions[0]["op"] == "ADD"
 
@@ -170,7 +169,7 @@ def test_neighbor_conflict_hallucinated_id_falls_back_to_add(conn, seeded):
 def test_neighbor_conflict_with_matching_id(conn, seeded):
     # 近邻路径回归：指认匹配现存近邻 id → 照常 CONFLICT
     sid = seeded("taboo", "style")
-    llm = ScriptedLLM({"conflict": True, "conflicting_with": sid})
+    llm = ScriptedLLM({"conflicting": [sid]})
     actions = resolve(conn, "w", "u", [cand("preference", "color")], llm)
     assert actions[0]["op"] == "CONFLICT"
 

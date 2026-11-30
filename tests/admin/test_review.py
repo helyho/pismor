@@ -270,12 +270,12 @@ def test_confirm_rekeys_free_topic_to_whitelist(tmp_path):
     with closing(get_conn(db_path)) as conn:
         eid = _insert_entry(conn, dimension="taboo", topic="不要表格", body="不要用表格")
         _add_source(conn, eid)
-    res = _decide(client, eid, "output_format")
+    res = _decide(client, eid, "format")
     assert res.status_code == 200, res.text
-    assert res.json()["rekeyed_to"] == "output_format"
+    assert res.json()["rekeyed_to"] == "format"
     with closing(get_conn(db_path)) as conn:
         row = conn.execute("SELECT topic,id,status FROM entries").fetchone()
-        assert row["topic"] == "output_format"
+        assert row["topic"] == "format"
         assert row["id"] == eid
         assert row["status"] == "active"
         assert conn.execute("SELECT entry_id FROM sources").fetchone()["entry_id"] == row["id"]
@@ -284,19 +284,19 @@ def test_confirm_rekeys_free_topic_to_whitelist(tmp_path):
 def test_confirm_merges_into_existing_topic(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
-        _insert_entry(conn, dimension="taboo", topic="output_format",
+        _insert_entry(conn, dimension="taboo", topic="format",
                       body="规范条目", status="active")
         eid = _insert_entry(conn, dimension="taboo", topic="不要表格", body="自由说法")
         _add_source(conn, eid)
-    res = _decide(client, eid, "output_format")
+    res = _decide(client, eid, "format")
     assert res.status_code == 200, res.text
-    assert res.json()["merged_into"] == "output_format"
+    assert res.json()["merged_into"] == "format"
     with closing(get_conn(db_path)) as conn:
         rows = conn.execute("SELECT id,body FROM entries").fetchall()
-        assert [r["id"] for r in rows] == ["taboo_output_format"]
+        assert [r["id"] for r in rows] == ["taboo_format"]
         assert rows[0]["body"] == "规范条目"  # 保留规范条目正文
         assert conn.execute("SELECT entry_id FROM sources").fetchone()["entry_id"] == \
-            "taboo_output_format"
+            "taboo_format"
 
 
 def test_confirm_rejects_topic_outside_whitelist(tmp_path):
@@ -394,9 +394,9 @@ def test_confirm_rekey_keeps_vector(tmp_path):
             (eid, "webchat", "u1", json.dumps([0.1, 0.2, 0.3, 0.4])),
         )
         conn.commit()
-    res = _decide(client, eid, "output_format")
+    res = _decide(client, eid, "format")
     assert res.status_code == 200, res.text
-    assert res.json()["rekeyed_to"] == "output_format"
+    assert res.json()["rekeyed_to"] == "format"
     with closing(get_conn(db_path)) as conn:
         assert conn.execute(
             "SELECT 1 FROM embeddings WHERE entry_id=?", (eid,)

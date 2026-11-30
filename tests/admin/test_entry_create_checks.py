@@ -11,7 +11,7 @@ from pismor.admin.entry_service import (
     check_safety,
     check_taxonomy,
     check_tombstone,
-    find_near_taboo,
+    find_conflicting_taboo,
     find_same_key,
 )
 from pismor.core.keys import new_id
@@ -101,8 +101,8 @@ def test_check_taxonomy_ok(taxonomy):
 
 def test_check_taxonomy_alias_normalizes(taxonomy):
     normalized, errors, _ = check_taxonomy(
-        taxonomy, "taboo", "表格", allow_foreign=False)
-    assert normalized == "output_format"
+        taxonomy, "taboo", "格式", allow_foreign=False)
+    assert normalized == "format"
     assert errors == []
 
 
@@ -261,34 +261,66 @@ def test_find_same_key_ignores_trace_and_hits_normal(conn):
         assert col in hit, col
 
 
-# ---------- find_near_taboo ----------
+# ---------- find_conflicting_taboo ----------
 
 
-def test_find_near_taboo(conn):
+class _JudgeLLM:
+    def __init__(self, conflicting):
+        self.conflicting = list(conflicting)
+        self.calls = []
+
+    def chat_json(self, system, user, schema):
+        self.calls.append(schema["name"])
+        return {"conflicting": self.conflicting}
+
+
+def _candidate(topic, *, dimension="preference", body="body"):
+    return {"dimension": dimension, "topic": topic, "summary": "summary",
+            "body": body, "quote": "用户原话"}
+
+
+def test_find_conflicting_taboo(conn):
     peid = _insert_entry(conn, dimension="taboo", topic="phone")
-    hit = find_near_taboo(conn, "webchat", "u1", "preference", "contact_phone")
-    assert hit is not None
-    assert hit["id"] == peid
-    # topic 完全相同不算近似
-    assert find_near_taboo(conn, "webchat", "u1", "preference", "phone") is None
+    hit = find_conflicting_taboo(
+        conn, "webchat", "u1", _candidate("contact_phone"),
+        _JudgeLLM([peid]), strict=True,
+    )
+    assert hit is not None and hit.id == peid
+    # LLM 判不互斥：即使 topic 完全相同也不构成冲突
+    assert find_conflicting_taboo(
+        conn, "webchat", "u1", _candidate("phone"),
+        _JudgeLLM([]), strict=True,
+    ) is None
 
 
-def test_find_near_taboo_only_live_unmarked_rows(conn):
-    # archived 不算近似 taboo
+def test_find_conflicting_taboo_only_live_rows(conn):
+    # archived 不算存活候选
     _insert_entry(conn, user_id="a", dimension="taboo", topic="phone", status="archived")
-    assert find_near_taboo(conn, "webchat", "a", "preference", "phone_number") is None
+    assert find_conflicting_taboo(
+        conn, "webchat", "a", _candidate("phone_number"),
+        _JudgeLLM([]), strict=True,
+    ) is None
     # degraded 算存活
-    _insert_entry(conn, user_id="b", dimension="taboo", topic="phone", status="degraded")
-    hit = find_near_taboo(conn, "webchat", "b", "preference", "phone_number")
-    assert hit is not None and hit["topic"] == "phone"
-    # trace 变体的 taboo 行不算近似
+    deid = _insert_entry(conn, user_id="b", dimension="taboo", topic="phone", status="degraded")
+    hit = find_conflicting_taboo(
+        conn, "webchat", "b", _candidate("phone_number"),
+        _JudgeLLM([deid]), strict=True,
+    )
+    assert hit is not None and hit.topic == "phone"
+    # trace 变体不参与
     _insert_entry(conn, user_id="c", dimension="taboo", topic="phone", status="archived",
                   variant="trace", variant_seq=1)
-    assert find_near_taboo(conn, "webchat", "c", "preference", "phone_number") is None
+    assert find_conflicting_taboo(
+        conn, "webchat", "c", _candidate("phone_number"),
+        _JudgeLLM([]), strict=True,
+    ) is None
 
 
-def test_find_near_taboo_skips_taboo_dimension(conn):
-    assert find_near_taboo(conn, "webchat", "u1", "taboo", "whatever") is None
+def test_find_conflicting_taboo_skips_taboo_dimension(conn):
+    assert find_conflicting_taboo(
+        conn, "webchat", "u1", _candidate("whatever", dimension="taboo"),
+        _JudgeLLM(["ignored"]), strict=True,
+    ) is None
 
 
 # ---------- check_entry_create 组装 ----------
@@ -362,10 +394,10 @@ def test_check_entry_create_same_key_conflict(conn, taxonomy):
 
 def test_check_entry_create_normalizes_before_conflict(conn, taxonomy):
     """归一后 topic 用于同键判定。"""
-    oeid = _insert_entry(conn, dimension="taboo", topic="output_format")
+    oeid = _insert_entry(conn, dimension="taboo", topic="format")
     result = check_entry_create(conn, taxonomy, **_create_kwargs(
-        dimension="taboo", topic="表格", quote="不要表格", user_id="u1"))
-    assert result.normalized_topic == "output_format"
+        dimension="taboo", topic="格式", quote="不要表格", user_id="u1"))
+    assert result.normalized_topic == "format"
     assert result.conflicts
     assert result.conflicts[0]["id"] == oeid
 

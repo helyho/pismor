@@ -71,10 +71,9 @@ def seeded_instruction_body(conn):
     return conn
 
 
-def test_taboo_preference_overlap_flagged(seeded_bad_pair, taxonomy):
-    # 未裁决真矛盾：双方 active、无 conflict_with 互标
-    out = run_audit(seeded_bad_pair, taxonomy)
-    assert rules(out) == {"taboo_no_overlap"}
+def test_taboo_preference_overlap_not_flagged(seeded_bad_pair, taxonomy):
+    # 跨维度语义互斥由写入链路 LLM 判定；审计不接 LLM，不再静态报告 topic 对。
+    assert run_audit(seeded_bad_pair, taxonomy) == []
 
 
 def test_adjudicated_conflict_lost_not_flagged(conn, taxonomy):
@@ -91,29 +90,28 @@ def test_mutual_conflict_marks_not_flagged(conn, taxonomy):
     t = seed_entry(conn, dimension="taboo", topic="tool")
     p = seed_entry(conn, dimension="preference", topic="tool", conflict_with=f'["{t}"]')
     conn.execute("UPDATE entries SET conflict_with=? WHERE id=?", (f'["{p}"]', t))
-    assert "taboo_no_overlap" not in rules(run_audit(conn, taxonomy))
+    assert run_audit(conn, taxonomy) == []
 
 
-def test_degraded_without_conflict_lost_flagged(conn, taxonomy):
-    # preference degraded 但 reason≠conflict_lost（如 stale）且无互标：矛盾未经裁决 → 违规
+def test_degraded_without_conflict_lost_not_flagged(conn, taxonomy):
+    # preference degraded 但 reason≠conflict_lost：跨维度语义互斥不再由审计静态判定
     seed_entry(conn, dimension="taboo", topic="tool")
     seed_entry(conn, dimension="preference", topic="tool", status="degraded",
                degraded_reason="stale")
-    assert "taboo_no_overlap" in rules(run_audit(conn, taxonomy))
+    assert run_audit(conn, taxonomy) == []
 
 
-def test_approx_topic_substring_flagged(conn, taxonomy):
-    # 近似同主题：一方为另一方子串（format ⊂ format_style）
+def test_approx_topic_not_flagged(conn, taxonomy):
+    # 不同名 canonical / 子串主题不再被审计按字符串近似误报
     seed_entry(conn, dimension="taboo", topic="format")
     seed_entry(conn, dimension="preference", topic="format_style")
-    assert "taboo_no_overlap" in rules(run_audit(conn, taxonomy))
+    assert run_audit(conn, taxonomy) == []
 
 
-def test_shared_word_root_flagged(conn, taxonomy):
-    # 近似同主题：双方共享词根（output_format / output_style 首段同为 output）
+def test_shared_word_root_not_flagged(conn, taxonomy):
     seed_entry(conn, dimension="taboo", topic="output_format")
     seed_entry(conn, dimension="preference", topic="output_style")
-    assert "taboo_no_overlap" in rules(run_audit(conn, taxonomy))
+    assert run_audit(conn, taxonomy) == []
 
 
 def test_archived_side_not_flagged(conn, taxonomy):
@@ -122,7 +120,7 @@ def test_archived_side_not_flagged(conn, taxonomy):
     seed_entry(conn, dimension="preference", topic="tool", status="archived",
                variant="trace", variant_seq=1,
                archived_at=NOW, degraded_reason="superseded")
-    assert "taboo_no_overlap" not in rules(run_audit(conn, taxonomy))
+    assert run_audit(conn, taxonomy) == []
 
 
 def test_inferred_cap_flagged(seeded_inferred_09, taxonomy):
@@ -207,7 +205,7 @@ def test_flag_violations_skips_conflict_rows(conn, taxonomy):
     entry = {"id": entry_id, "user_source": "w", "user_id": "u",
              "dimension": "preference", "topic": "lang"}
 
-    assert flag_violations(conn, [{"rule": "taboo_no_overlap", "entry": entry}], NOW) == 0
+    assert flag_violations(conn, [{"rule": "taboo_negation", "entry": entry}], NOW) == 0
 
     row = conn.execute("SELECT status FROM entries WHERE id=?", (entry_id,)).fetchone()
     assert row["status"] == "active"
@@ -263,7 +261,6 @@ def test_bad_conflict_json_recorded_not_crash(conn, taxonomy):
     conn.execute("UPDATE entries SET conflict_with='{not-json' WHERE dimension='preference'")
     out = run_audit(conn, taxonomy)  # 不抛出
     assert "conflict_with_json" in rules(out)
-    assert "taboo_no_overlap" in rules(out)  # 解析失败按未裁决处理
 
 
 def test_flag_violations_moves_active_to_review(conn, taxonomy):

@@ -119,7 +119,7 @@ def test_full_lifecycle(client_with_script, db):
                    "以后聊天回复随意一点，别太正式", confidence=0.9)
     fact_note = cand("fact", "event", "写过一篇 Rust 所有权机制笔记", "Rust 笔记",
                      "今天写了一篇关于 Rust 所有权机制的笔记")
-    taboo_cand = cand("taboo", "output_format", "不要使用 emoji 表情", "禁用 emoji",
+    taboo_cand = cand("taboo", "format", "不要使用 emoji 表情", "禁用 emoji",
                       "别再给我用 emoji 表情了", confidence=0.95)
     identity_cand = cand("identity", "name", "用户名字是张三", "名字张三",
                          "记住我叫张三，是后端工程师", confidence=0.95)
@@ -137,7 +137,7 @@ def test_full_lifecycle(client_with_script, db):
         S("extract_candidates", {"candidates": [fact_note]}),
         S("extract_candidates", {"candidates": [taboo_cand]}),
         # 第八轮：taboo ADD 前近邻互斥检测（库内 preference_style 存活 → 查一次，判不互斥）
-        S("neighbor_conflict", {"conflict": False, "reason": "emoji 禁忌与语气偏好无关"}),
+        S("neighbor_conflict_batch", {"conflicting": [], "reason": "emoji 禁忌与语气偏好无关"}),
         S("extract_candidates", {"candidates": [identity_cand]}),
     ]
     client, llm = client_with_script(script)

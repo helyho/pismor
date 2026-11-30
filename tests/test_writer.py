@@ -817,3 +817,72 @@ def test_update_copies_old_vector_to_trace_row(conn):
         " WHERE e.variant='normal'").fetchone()
     assert json.loads(trace["j"]) == pytest.approx([0.6, 0.8])
     assert json.loads(main["j"]) == pytest.approx([1.0, 0.0])
+
+
+class BatchLLM:
+    """批量互斥判定 fake：返回固定 conflicting id 列表。"""
+
+    def __init__(self, conflicting):
+        self.conflicting = list(conflicting)
+        self.calls = []
+
+    def chat_json(self, system, user, schema):
+        self.calls.append(schema.get("name"))
+        return {"conflicting": list(self.conflicting)}
+
+
+def _seed_taboo(conn, topic="format", body="不要 emoji"):
+    entry_id = f"taboo_{topic}"
+    conn.execute(
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,variant_seq,"
+        "confidence,status,body,summary,created_at,updated_at,last_reinforced_at,"
+        "degraded_reason,reinforcements,archived_at)"
+        " VALUES ('w','u','taboo',?,?,'normal',0,0.9,'active',?,?,"
+        "'2026-01-01','2026-01-01','2026-01-01',NULL,0,NULL)",
+        (topic, entry_id, body, body[:20]))
+    conn.commit()
+    return entry_id
+
+
+def test_add_does_not_auto_degrade_same_topic_taboo(conn, embedder_stub):
+    # _add 不再按同 topic 自动降级；未预判时 ADD 就是纯 ADD
+    _seed_taboo(conn)
+    apply_actions(conn, "w", "u", [add_action("preference", "format")],
+                  embedder_stub, "text", "e1", NOW, preflight=False)
+
+    row = conn.execute(
+        "SELECT status, variant FROM entries WHERE dimension='preference'"
+        " AND topic='format'").fetchone()
+    assert row["status"] == "active" and row["variant"] == "normal"
+    assert conn.execute(
+        "SELECT COUNT(*) c FROM entries WHERE variant='conflict'").fetchone()["c"] == 0
+
+
+def test_add_same_topic_taboo_conflict_when_preflight_hits(conn, embedder_stub):
+    tid = _seed_taboo(conn)
+    llm = BatchLLM([tid])
+    apply_actions(conn, "w", "u", [add_action("preference", "format")],
+                  embedder_stub, "text", "e1", NOW, llm=llm)
+
+    row = conn.execute(
+        "SELECT status, variant, conflict_with FROM entries"
+        " WHERE dimension='preference' AND topic='format'").fetchone()
+    assert row["status"] == "degraded" and row["variant"] == "conflict"
+    assert json.loads(row["conflict_with"]) == [tid]
+    assert llm.calls == ["neighbor_conflict_batch"]
+
+
+def test_same_batch_taboo_preference_conflict(conn, embedder_stub):
+    # 一次抽取同时产出 taboo/format 与 preference/format：预判用同批候选
+    llm = BatchLLM(["batch:taboo/format"])
+    actions = [add_action("taboo", "format"), add_action("preference", "format")]
+    apply_actions(conn, "w", "u", actions, embedder_stub, "text", "e1", NOW, llm=llm)
+
+    taboo = conn.execute(
+        "SELECT status, variant FROM entries WHERE dimension='taboo'"
+        " AND topic='format'").fetchone()
+    pref = conn.execute(
+        "SELECT status, variant FROM entries WHERE dimension='preference'"
+        " AND topic='format'").fetchone()
+    assert taboo["status"] == "active" and taboo["variant"] == "normal"
+    assert pref["status"] == "degraded" and pref["variant"] == "conflict"

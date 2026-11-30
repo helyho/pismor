@@ -1,13 +1,15 @@
 """一致性审计（spec §4/§6/§7/§9 invariants SQL 化）：扫描产 violations；标记动作另置。
 
 规则集（spec §7 invariants + §4 指令扫描 + §6 状态机静态校验 + §9 taboo 文件规则）：
-- taboo_no_overlap: 同 user 的 taboo 与 preference 存活行近似同主题（相等/子串/共享词根），
-  仅报"矛盾未经裁决"：preference 侧 degraded/conflict_lost 或双方 conflict_with 互标 =
-  已裁决终态，排除。
 - taboo_negation: taboo 条目每条 quote 必须含否定词（spec §9 文件级 invariant）；
 - conflict_with_json: 坏 JSON 行记 violation，绝不中断整次审计（I-12）；
 - quote_required / inferred_cap / unique_key / status_consistency /
   instruction_pattern 同前。
+
+跨维度 taboo↔preference 的语义互斥不在此判定：写入链路由
+``pipeline.conflict.judge_with_taboo`` 的 LLM 负责；审计没有 LLM，静态字符串
+近似会把 canonical 同名/子串误报成“未裁决矛盾”，并与写入链路反复拉锯。
+因此审计只保留无需语义的一致性规则。
 
 violations 每条附 entry 定位（四元组），供 flag_violations 落复核队列。
 停用主题仍保留在 topics 中，审计不做词表外判定：存量条目按原状态保留。
@@ -18,9 +20,8 @@ from pismor.core import conflict_marks
 from pismor.core.lifecycle import IllegalTransition, check_transition, is_tombstoned
 from pismor.core.keys import display_key
 from pismor.llm.prompts import INSTRUCTION_RE
-from pismor.pipeline.safety import quote_is_negated, topics_near
+from pismor.pipeline.safety import quote_is_negated
 
-ALIVE_STATUSES = ("active", "degraded")  # 存活状态（恒胜/并存判定的范围）
 _ENTRY_FIELDS = ("user_source", "user_id", "dimension", "topic")
 
 
@@ -30,7 +31,6 @@ def run_audit(conn, taxonomy, *, inferred_cap: float = 0.8) -> list[dict]:
     inferred_cap 与闸门 settings.gate.inferred_cap 同源，避免配置改了审计口径不跟。
     """
     out = []
-    out += _taboo_no_overlap(conn)
     out += _taboo_negation(conn)
     out += _conflict_json(conn)
     out += _quote_required(conn)
@@ -68,47 +68,6 @@ def _loc(row):
 
 def _violation(rule, row, detail) -> dict:
     return {"rule": rule, "detail": detail, "entry": _entry(row)}
-
-
-def _taboo_no_overlap(conn):
-    rows = conn.execute(
-        "SELECT user_source, user_id, dimension, topic, id, variant, variant_seq,"
-        " degraded_reason, conflict_with FROM entries"
-        " WHERE dimension IN ('taboo','preference') AND status IN ('active','degraded')"
-        " AND variant IN ('normal','conflict')").fetchall()
-    taboos = [r for r in rows if r["dimension"] == "taboo"]
-    prefs = [r for r in rows if r["dimension"] == "preference"]
-    out = []
-    for tb in taboos:
-        for pf in prefs:
-            if (tb["user_source"], tb["user_id"]) != (pf["user_source"], pf["user_id"]):
-                continue
-            if not topics_near(tb["topic"], pf["topic"]):
-                continue
-            if _adjudicated(tb, pf):
-                continue  # conflict_lost 终态或 conflict_with 互标：已裁决，非违规
-            out.append(_violation(
-                "taboo_no_overlap", tb,
-                f"{_loc(tb)} 与 {pf['dimension']}/{pf['topic']}"
-                f" 近似同主题矛盾未经裁决（taboo reason={tb['degraded_reason']},"
-                f" preference reason={pf['degraded_reason']}, 无 conflict_with 互标）"))
-    return out
-
-
-def _adjudicated(tb, pf):
-    """已裁决：preference 恒胜落败（conflict_lost）或双方互标 conflict_with。
-
-    坏 JSON 不得中断审计（I-12）：任一标记损坏都按"未裁决"处理，另有
-    conflict_with_json 规则把它单独报出；不能因一侧可解析就当作已裁决。
-    """
-    if pf["degraded_reason"] == "conflict_lost":
-        return True
-    tb_raw, pf_raw = tb["conflict_with"], pf["conflict_with"]
-    if ((tb_raw and conflict_marks.decode(tb_raw) is None)
-            or (pf_raw and conflict_marks.decode(pf_raw) is None)):
-        return False
-    return (conflict_marks.contains(pf_raw, tb["id"])
-            or conflict_marks.contains(tb_raw, pf["id"]))
 
 
 def _conflict_json(conn):

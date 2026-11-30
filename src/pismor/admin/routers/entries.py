@@ -20,8 +20,7 @@ from pismor.admin.entry_service import (
     check_entry_edit,
     check_safety,
     create_entry,
-    find_near_taboo,
-    find_same_topic_taboo,
+    find_conflicting_taboo,
     resolve_keys,
 )
 from pismor.admin.queries.entries import get_entry_facets, list_entries
@@ -40,7 +39,7 @@ from pismor.admin.schemas import (
 from pismor.core.db import get_conn
 from pismor.core.keys import display_key
 from pismor.pipeline import writer
-from pismor.pipeline.resolver import LlmUnavailable, neighbor_candidates, neighbor_conflict
+from pismor.pipeline.resolver import LlmUnavailable
 
 
 logger = logging.getLogger("mem.admin.entries")
@@ -122,24 +121,38 @@ def validate_edit(
 ):
     settings = get_settings(request)
     taxonomy = get_taxonomy(request)
+    llm = getattr(request.app.state, "llm", None)
     with closing(get_conn(settings.db_path)) as conn:
         user_source, user_id = resolve_keys(conn, payload.user_source, payload.user_id)
-        return check_entry_edit(
-            conn,
-            taxonomy,
-            user_source=user_source,
-            user_id=user_id,
-            entry_id=payload.entry_id,
-            new_dimension=payload.new_dimension,
-            new_topic=payload.new_topic,
-            confidence=payload.confidence,
-            status=payload.status,
-            summary=payload.summary,
-            body=payload.body,
-            degraded_reason=payload.degraded_reason,
-            expected_version=payload.expected_version,
-            max_body_chars=settings.pipeline.max_body_chars,
-        )
+        try:
+            return check_entry_edit(
+                conn,
+                taxonomy,
+                user_source=user_source,
+                user_id=user_id,
+                entry_id=payload.entry_id,
+                new_dimension=payload.new_dimension,
+                new_topic=payload.new_topic,
+                confidence=payload.confidence,
+                status=payload.status,
+                summary=payload.summary,
+                body=payload.body,
+                degraded_reason=payload.degraded_reason,
+                expected_version=payload.expected_version,
+                max_body_chars=settings.pipeline.max_body_chars,
+                llm=llm,
+            )
+        except LlmUnavailable:
+            return {
+                "ok": True,
+                "errors": [],
+                "codes": [],
+                "warnings": ["提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝"],
+                "conflicts": [],
+                "topic": payload.new_topic,
+                "confidence": payload.confidence,
+                "predicted_status": None,
+            }
 
 
 @router.patch("", response_model=EntryEditOut)
@@ -151,6 +164,7 @@ def edit_entry(
     settings = get_settings(request)
     taxonomy = get_taxonomy(request)
     embedder = getattr(request.app.state, "embedder", None)
+    llm = getattr(request.app.state, "llm", None)
     with closing(get_conn(settings.db_path)) as conn:
         # 先解析定位键：原值优先、strip 兜底，兼容两种存量键
         user_source, user_id = resolve_keys(conn, payload.user_source, payload.user_id)
@@ -162,25 +176,33 @@ def edit_entry(
         ).fetchone()
         body_changed = current is not None and payload.body.strip() != current["body"]
         vector = writer.compute_vector(embedder, payload.body) if body_changed else None
-        with conn:
-            result = apply_entry_edit(
-                conn,
-                taxonomy,
-                user_source=user_source,
-                user_id=user_id,
-                entry_id=payload.entry_id,
-                expected_version=payload.expected_version,
-                new_dimension=payload.new_dimension,
-                new_topic=payload.new_topic,
-                confidence=payload.confidence,
-                status=payload.status,
-                summary=payload.summary,
-                body=payload.body,
-                degraded_reason=payload.degraded_reason,
-                vector=vector,
-                vector_requested=embedder is not None,
-                max_body_chars=settings.pipeline.max_body_chars,
-            )
+        try:
+            with conn:
+                result = apply_entry_edit(
+                    conn,
+                    taxonomy,
+                    user_source=user_source,
+                    user_id=user_id,
+                    entry_id=payload.entry_id,
+                    expected_version=payload.expected_version,
+                    new_dimension=payload.new_dimension,
+                    new_topic=payload.new_topic,
+                    confidence=payload.confidence,
+                    status=payload.status,
+                    summary=payload.summary,
+                    body=payload.body,
+                    degraded_reason=payload.degraded_reason,
+                    vector=vector,
+                    vector_requested=embedder is not None,
+                    max_body_chars=settings.pipeline.max_body_chars,
+                    llm=llm,
+                )
+        except LlmUnavailable:
+            return JSONResponse(status_code=503, content={
+                "ok": False,
+                "code": "llm_unavailable",
+                "message": "语义互斥检查服务暂时不可用，记忆未保存，请稍后重试",
+            })
     if not result["ok"]:
         status_code = 409 if result.get("stale") or result.get("conflicts") else 422
         raise HTTPException(
@@ -314,40 +336,23 @@ def validate_create(
         confidence = min(payload.confidence, cap)
         predicted_status = None
         if checked.ok and not checked.conflicts:
-            # 冲突决策链与 create_entry 同源：同主题 taboo 恒胜，其次近似 taboo，
-            # 最后才做语义互斥（与 writer._add 的 _find_taboo 同口径）
-            if find_same_topic_taboo(
-                    conn, user_source, user_id,
-                    payload.dimension, checked.normalized_topic):
+            candidate = {
+                "dimension": payload.dimension,
+                "topic": checked.normalized_topic,
+                "summary": payload.summary,
+                "body": payload.body,
+                "quote": payload.quote,
+            }
+            try:
+                # 与 create_entry 同源：命中才调 LLM，strict=True 把不可用转成预警
+                hit = find_conflicting_taboo(
+                    conn, user_source, user_id, candidate, llm, strict=True)
+            except LlmUnavailable:
+                hit = None
+                warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")
+            if hit is not None:
                 predicted_status = "degraded"
-                warnings.append("该主题已有禁忌条目，提交后会以冲突降级状态保存")
-            elif find_near_taboo(
-                    conn, user_source, user_id,
-                    payload.dimension, checked.normalized_topic):
-                predicted_status = "degraded"
-            elif neighbor_candidates(
-                    conn, user_source, user_id, payload.dimension):
-                if llm is None:
-                    warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")
-                else:
-                    candidate = {
-                        "dimension": payload.dimension,
-                        "topic": checked.normalized_topic,
-                        "summary": payload.summary,
-                        "body": payload.body,
-                        "quote": payload.quote,
-                    }
-                    try:
-                        # 与 create_entry 同口径：strict=True 才会把 LLM 异常转成
-                        # LlmUnavailable，避免预检显示通过、提交却 503（审查 #5）
-                        hit = neighbor_conflict(
-                            conn, user_source, user_id, candidate, llm,
-                            strict=True)
-                    except LlmUnavailable:
-                        hit = None
-                        warnings.append("提交时需要语义互斥检查，该服务当前不可用，提交将被拒绝")
-                    if hit:
-                        predicted_status = "degraded"
+                warnings.append("命中禁忌冲突，提交后会以冲突降级状态保存")
         return {
             # 与编辑校验同语义：ok = 无字段错误且无同键冲突（conflicts 由前端展示）
             "ok": checked.ok and not checked.conflicts,

@@ -155,12 +155,12 @@ def test_disabled_topic_not_prompted_or_written(taxonomy):
 
 
 def test_taboo_topic_alias_normalized_to_whitelist(taxonomy):
-    llm = FakeLLM([{"candidates": [{"dimension": "taboo", "topic": "表格",
+    llm = FakeLLM([{"candidates": [{"dimension": "taboo", "topic": "格式",
         "body": "不要表格", "summary": "不要表格", "confidence": 0.9, "kind": "explicit",
         "quote": "别用表格", "topic_new": None}]}])
     ev = {"event_type": "text", "source": "w", "user_ref": "u", "content": "别用表格", "ts": "t"}
     out = extract(ev, taxonomy, llm, known_ids=[])
-    assert out[0]["topic"] == "output_format"
+    assert out[0]["topic"] == "format"
     assert not out[0].get("force_review")  # 归一后落入白名单，不再进人工队列
     auto, review, _dropped = gate(out)
     assert len(auto) == 1 and review == []

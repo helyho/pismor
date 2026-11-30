@@ -251,6 +251,7 @@ def test_create_201_same_topic_taboo_wins_and_degrades(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
         tid = _insert_entry(conn, dimension="taboo", topic="verbosity", status="active")
+    app.state.llm = ScriptedLLM("neighbor_conflict_batch", {"conflicting": [tid]})
 
     res = client.post("/admin/api/entries", json=_create_payload())
     assert res.status_code == 201, res.text
@@ -273,14 +274,15 @@ def test_create_201_same_topic_taboo_wins_and_degrades(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 201 近似 taboo → CONFLICT 双存（代码级，不走 LLM）
+# 201 近似 topic：LLM 判互斥 → CONFLICT 双存
 # ---------------------------------------------------------------------------
 
 
 def test_create_201_near_taboo_conflict_writes_conflict_variant(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
-        tid = _insert_entry(conn, dimension="taboo", topic="output_format", status="active")
+        tid = _insert_entry(conn, dimension="taboo", topic="format", status="active")
+    app.state.llm = ScriptedLLM("neighbor_conflict_batch", {"conflicting": [tid]})
 
     res = client.post(
         "/admin/api/entries", json=_create_payload(topic="format"))
@@ -315,9 +317,8 @@ def test_create_201_neighbor_llm_conflict_marks_counterpart(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
         vid = _insert_entry(conn, dimension="preference", topic="verbosity", status="active")
-    llm = ScriptedLLM("neighbor_conflict", {
-        "conflict": True,
-        "conflicting_with": vid,
+    llm = ScriptedLLM("neighbor_conflict_batch", {
+        "conflicting": [vid],
         "reason": "与既有偏好互相矛盾",
     })
     app.state.llm = llm
@@ -327,7 +328,7 @@ def test_create_201_neighbor_llm_conflict_marks_counterpart(tmp_path):
         dimension="taboo", topic="action", quote="别再总结我的发言"))
     assert res.status_code == 201, res.text
     body = res.json()
-    assert llm.calls == ["neighbor_conflict"]
+    assert llm.calls == ["neighbor_conflict_batch"]
     assert body["topic"] == "action"  # CONFLICT 双存，variant=conflict
     assert body["status"] == "active"  # taboo 侧恒胜不降
 
@@ -611,9 +612,8 @@ def test_validate_create_predicts_degraded_on_neighbor_conflict(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
         vid = _insert_entry(conn, dimension="preference", topic="verbosity", status="active")
-    app.state.llm = ScriptedLLM("neighbor_conflict", {
-        "conflict": True,
-        "conflicting_with": vid,
+    app.state.llm = ScriptedLLM("neighbor_conflict_batch", {
+        "conflicting": [vid],
         "reason": "与既有偏好互相矛盾",
     })
 
@@ -632,7 +632,7 @@ def test_validate_create_predicts_degraded_on_neighbor_conflict(tmp_path):
 
 def test_topics_excludes_disabled(tmp_path):
     taxonomy_text = (REPO / "config" / "taxonomy.yaml").read_text()
-    # 第一处 disabled_topics 属 taboo 维度 → 停用 output_format
+    # 第一处 disabled_topics 属 taboo 维度 → 停用 format
     custom = tmp_path / "taxonomy.yaml"
     custom.write_text(taxonomy_text.replace(
         "    disabled_topics: []", "    disabled_topics: [format]", 1))
@@ -697,10 +697,11 @@ def test_validate_create_warns_when_llm_raises_with_neighbors(tmp_path):
 
 
 def test_validate_create_predicts_degraded_on_same_topic_taboo(tmp_path):
-    """同主题存活 taboo 会让新建落 conflict 变体；预检必须提前预示（C1）。"""
+    """同主题存活 taboo 且 LLM 判互斥时，新建落 conflict 变体；预检必须提前预示（C1）。"""
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:
-        _insert_entry(conn, dimension="taboo", topic="tool", status="active")
+        tid = _insert_entry(conn, dimension="taboo", topic="tool", status="active")
+    app.state.llm = ScriptedLLM("neighbor_conflict_batch", {"conflicting": [tid]})
 
     res = client.post("/admin/api/entries/validate-create", json=_create_payload(
         dimension="preference", topic="tool"))

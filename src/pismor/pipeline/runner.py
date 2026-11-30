@@ -167,7 +167,7 @@ def _run(conn, settings: Settings, event, taxonomy, llm, embedder) -> None:
     actions = resolver.resolve(conn, us, uid, auto, llm)
     # 复活门槛与显式直通门槛联动：auto_min 调低时，同一置信度的新证据也能复活 degraded
     _apply(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
-           revive_min_confidence=settings.gate.auto_min)
+           revive_min_confidence=settings.gate.auto_min, llm=llm)
 
 
 def _gate_kwargs(settings: Settings) -> dict:
@@ -253,7 +253,7 @@ def _apply_clarification(conn, us, uid, hit, taxonomy, llm, embedder,
         # archived 同键不可复活（spec §6 非法迁移）：跳过该候选
     # 澄清是用户本人的裁决路径，复活不设置信门槛（不受 auto_min 影响）
     applied = _apply(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
-                     revive_min_confidence=0.0) if actions else []
+                     revive_min_confidence=0.0, llm=llm) if actions else []
     if not applied:
         logger.info("clarification produced no writable candidates; pending kept")
         return
@@ -361,18 +361,19 @@ def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
 
 
 def _apply(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
-           revive_min_confidence=writer.REVIVE_MIN_CONFIDENCE) -> list[dict]:
+           revive_min_confidence=writer.REVIVE_MIN_CONFIDENCE, llm=None) -> list[dict]:
     """整批写入；唯一约束/非法迁移 → 回滚后逐条重放，失败条留痕跳过。
 
     返回真正落库的动作（由 writer 判定）：无 quote 等被跳过的候选不计入
     "已应用"，避免上层误判澄清已被覆盖（审查 #17）。
     revive_min_confidence 透传 writer：degraded → active 的复活门槛。
+    llm 透传 writer：同批 ADD 的语义互斥预判。
     """
     if not actions:
         return []
     try:
         return writer.apply_actions(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
-                                    revive_min_confidence=revive_min_confidence)
+                                    revive_min_confidence=revive_min_confidence, llm=llm)
     except (sqlite3.IntegrityError, writer.IllegalTransition) as exc:
         logger.warning("batch write failed (%s); replaying per action", exc)
         conn.rollback()
@@ -381,7 +382,8 @@ def _apply(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
         try:
             if writer.apply_actions(conn, us, uid, [action], embedder,
                                     origin_type, origin_ref, now,
-                                    revive_min_confidence=revive_min_confidence):
+                                    revive_min_confidence=revive_min_confidence,
+                                    llm=llm):
                 applied.append(action)
         except (sqlite3.IntegrityError, writer.IllegalTransition) as exc:
             conn.rollback()  # 该候选隔离：不拖垮其余候选

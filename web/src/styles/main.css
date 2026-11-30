@@ -383,20 +383,30 @@ select {
 
 .el-table {
   --el-table-border-color: var(--app-border);
-  --el-table-header-bg-color: var(--app-surface-soft);
+  /* 表头统一用浅靛蓝底 + 深靛蓝字，与页面底色区分 */
+  --el-table-header-bg-color: #eef2ff;
   --el-table-row-hover-bg-color: #f8faff;
   --el-table-text-color: #1e293b;
-  --el-table-header-text-color: #64748b;
+  --el-table-header-text-color: #4338ca;
   font-size: 13px;
 }
 
+.el-table thead th.el-table__cell,
 .el-table th.el-table__cell {
   height: 42px;
-  background: var(--app-surface-soft);
+  background: #eef2ff;
+  color: #4338ca;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
+}
+
+/* 描述列表的标签栏（border 模式）与表头同色；多带一层祖先以压过组件样式 */
+.el-descriptions .el-descriptions__label.el-descriptions__cell.is-bordered-label {
+  background: #eef2ff;
+  color: #4338ca;
+  font-weight: 600;
 }
 
 .el-table td.el-table__cell {

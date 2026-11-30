@@ -24,6 +24,16 @@ class FakeLLM:
         return {"candidates": []}
 
 
+class JudgeLLM:
+    """批量互斥判定 fake：返回固定 conflicting id 列表。"""
+
+    def __init__(self, conflicting):
+        self.conflicting = list(conflicting)
+
+    def chat_json(self, system, user, schema):
+        return {"conflicting": self.conflicting}
+
+
 def _settings(tmp_path: Path) -> Settings:
     return Settings(
         db_path=tmp_path / "guards.db",
@@ -315,6 +325,7 @@ def test_edit_to_same_topic_taboo_degrades(tmp_path):
     with closing(get_conn(db_path)) as conn:
         _insert(conn, "taboo_tool", dimension="taboo", topic="tool")
         _insert(conn)
+    client.app.state.llm = JudgeLLM(["taboo_tool"])
 
     res = _patch(client, _payload(new_topic="tool"))
     assert res.status_code == 200, res.text

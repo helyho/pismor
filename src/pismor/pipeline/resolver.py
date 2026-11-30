@@ -5,16 +5,19 @@
 - 库中无同 (user, dimension, topic) 规范行 → 近邻语义互斥检测（跨维度/跨 topic
   矛盾，第八轮新增）后 ADD，不进同 key 决策 LLM；
 - 其余交决策 LLM，decision 枚举 UPDATE|CONFLICT|NOOP（RESOLVE_SCHEMA 约束）；
-- taboo 恒胜特则：preference 候选与同主题 taboo 条目互斥时，无论 LLM 判什么
-  都强制 CONFLICT（代码级硬约束，双保险于 prompt 特则句），taboo 侧按正常演进 UPDATE。
+- taboo 恒胜特则：preference 候选与同主题 taboo 条目**内容互斥**时，taboo 恒胜；
+  是否互斥由 `pipeline.conflict.judge_with_taboo` 的 LLM 判定，不再把“同 topic”
+  直接当作冲突。同 topic 但内容可并存时按正常演进 UPDATE/NOOP。
 
 近邻互斥检测（spec §11 第八轮：矛盾判定从"同 key"扩展到"语义互斥"）：
-- 仅 taboo↔preference 配对（黑盒 A5 高发型：preference_style vs taboo_tone）；
-- 同用户最近 5 条近邻候选（`neighbor_candidates` 的 SQL LIMIT 5）；对端行非同 key（同 key 已走决策器）；
-- LLM 判互斥 → 走既有 CONFLICT 双存：conflict 变体行 + conflict_with 互标行 id，
-  装配 clarification_needed 与复核队列按标记配对（机制零新增）。
+- 仅 taboo↔preference 配对；候选、排序、批量 LLM 判定统一在 `pipeline.conflict`；
+- 对端维度全部 active/degraded 规范行 + 同批候选，同 topic / 近似 / canonical
+  不同名一视同仁，批量一次 LLM 判内容是否互斥；
+- LLM 不可用时管线退化为同 topic 恒胜、`topics_near` 视为冲突；strict 路径抛
+  `LlmUnavailable`。
 """
 from pismor.llm.prompts import NEIGHBOR_SYSTEM, NEIGHBOR_USER, RESOLVE_SYSTEM, RESOLVE_USER
+from pismor.pipeline.conflict import LlmUnavailable, judge_with_taboo
 
 # decision 枚举无 ADD：无新证据的 ADD 已在 existing 判断分流，不进入 LLM
 RESOLVE_SCHEMA = {
@@ -58,9 +61,10 @@ def resolve(conn, user_source, user_id, candidates, llm):
             " AND variant='normal' AND status!='archived'",
             (user_source, user_id, c["dimension"], c["topic"])).fetchone()
         if existing is None:
-            neighbor = _neighbor_conflict(conn, user_source, user_id, c, llm)
-            if neighbor is not None:
-                actions.append({"op": "CONFLICT", "candidate": c, "target": neighbor})
+            target = judge_with_taboo(conn, user_source, user_id, c, llm, strict=False)
+            if target is not None:
+                actions.append({"op": "CONFLICT", "candidate": c,
+                                "target": (target.dimension, target.topic)})
                 continue
             actions.append({"op": "ADD", "candidate": c})
             continue
@@ -75,8 +79,6 @@ def resolve(conn, user_source, user_id, candidates, llm):
             old=existing["body"], new_dim=c["dimension"], new=c["body"],
             taboo=_taboo_note(taboo_row)), RESOLVE_SCHEMA)
         op = resolution.get("decision")
-        if c["dimension"] == "preference" and taboo_row:
-            op = "CONFLICT"  # taboo 恒胜：preference 侧衰减，覆盖 LLM 判定
         target = (existing["dimension"], existing["topic"])
         if op == "UPDATE":
             actions.append({"op": "UPDATE", "candidate": c, "target": target})
@@ -87,12 +89,7 @@ def resolve(conn, user_source, user_id, candidates, llm):
     return actions
 
 
-class LlmUnavailable(RuntimeError):
-    """strict 模式下近邻互斥检测无法执行（LLM 缺失或调用失败）。
-
-    管线内部路径不传 strict、静默容错；admin 手工录入路径（Task 5 create_entry）
-    传 strict=True，以此拒绝创建而非跳过跨维度互斥检查。
-    """
+# LlmUnavailable 由上方从 pipeline.conflict 导入，保留在本模块命名空间以兼容旧导入路径。
 
 
 def neighbor_candidates(conn, user_source: str, user_id: str, dimension: str) -> list[dict]:
@@ -170,4 +167,5 @@ def _same_topic_taboo(conn, user_source, user_id, c):
 def _taboo_note(row):
     if row is None:
         return "无"
-    return f"有（{row['id']}：{row['body']}）——taboo 恒胜，与 taboo 互斥的 preference 判定必须为 CONFLICT"
+    return (f"有（{row['id']}：{row['body']}）——taboo 恒胜仅当内容互斥；"
+            "可并存时按正常演进判定，不要因为 topic 同名就判 CONFLICT")

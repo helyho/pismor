@@ -33,7 +33,7 @@ def test_sensitive_cap(taxonomy):
 
 
 def test_normalize_topic_alias(taxonomy):
-    assert normalize_topic(taxonomy, "taboo", "表格") == "output_format"
+    assert normalize_topic(taxonomy, "taboo", "格式") == "format"
     assert normalize_topic(taxonomy, "identity", " 名字 ") == "name"
     with pytest.raises(ValueError):
         normalize_topic(taxonomy, "preference", "not_in_topics")

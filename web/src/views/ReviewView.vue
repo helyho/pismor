@@ -9,6 +9,7 @@ import { Check, Delete, Edit, Refresh, Search } from '@element-plus/icons-vue'
 
 import { api, ApiError } from '@/api/client'
 import type {
+  ReviewConflict,
   ReviewDecision,
   ReviewDecisionPayload,
   ReviewDecisionResult,
@@ -17,6 +18,7 @@ import type {
   ReviewQueue,
   ReviewQueueItem,
 } from '@/api/types'
+import EntryDetailDrawer from '@/components/EntryDetailDrawer.vue'
 import { formatDateTime } from '@/utils/format'
 
 const queryClient = useQueryClient()
@@ -162,6 +164,25 @@ function statusLabel(status: string): string {
 
 function historyLabel(decision: string): string {
   return historyLabels[decision] ?? decision
+}
+
+const conflictDrawerVisible = ref(false)
+const conflictTarget = ref<{
+  user_source: string
+  user_id: string
+  entry_id: string
+} | null>(null)
+
+function openConflict(row: unknown): void {
+  const entry = detailData.value?.entry
+  if (!entry) return
+  const conflict = row as ReviewConflict
+  conflictTarget.value = {
+    user_source: entry.user_source,
+    user_id: entry.user_id,
+    entry_id: conflict.id,
+  }
+  conflictDrawerVisible.value = true
 }
 
 function openUser(): void {
@@ -526,11 +547,29 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 : '存在未消解的冲突'
             "
           >
-            <div v-for="conflict in detail.conflicts" :key="conflict.id" class="conflict-row">
-              <el-tag size="small" type="warning">{{ statusLabel(conflict.status) }}</el-tag>
-              <span>{{ conflict.summary }}</span>
-              <span class="muted">{{ conflict.id }}</span>
-            </div>
+            <el-table
+              v-if="detail.conflicts.length"
+              :data="detail.conflicts"
+              size="small"
+              border
+              class="conflict-table"
+              @row-click="openConflict"
+            >
+              <el-table-column label="状态" width="80">
+                <template #default="{ row }">
+                  <el-tag size="small" type="warning">{{ statusLabel(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="dimension" label="维度" width="110" />
+              <el-table-column prop="topic" label="主题" min-width="110" show-overflow-tooltip />
+              <el-table-column prop="summary" label="摘要" min-width="180" show-overflow-tooltip />
+              <el-table-column label="记忆 ID" min-width="190">
+                <template #default="{ row }">
+                  <span class="conflict-link" @click.stop="openConflict(row)">{{ row.id }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+            <div v-else class="muted">冲突条目已不存在</div>
           </el-alert>
 
           <el-descriptions :column="2" border size="small" class="detail-meta">
@@ -645,6 +684,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         <el-button type="primary" :loading="deciding" @click="submitFix">保存修正</el-button>
       </template>
     </el-dialog>
+
+    <EntryDetailDrawer v-model="conflictDrawerVisible" :target="conflictTarget" />
   </div>
 </template>
 
@@ -770,11 +811,26 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   margin-bottom: 12px;
 }
 
-.conflict-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
+/* el-alert 的 content 默认按内容撑开，放表格时需要显式占满剩余宽度 */
+.conflict-alert :deep(.el-alert__content) {
+  flex: 1;
+  min-width: 0;
+}
+
+.conflict-table {
+  margin-top: 4px;
+}
+
+.conflict-link {
+  color: var(--app-primary);
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.conflict-link:hover {
+  text-decoration: underline;
 }
 
 .user-link {

@@ -5,7 +5,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from pismor.admin import config_flow
 from pismor.admin.audit import record_admin_audit_safe
-from pismor.admin.config_service import settings_to_data, validate_settings
+from pismor.admin.config_service import (
+    normalize_request_params,
+    settings_to_data,
+    validate_settings,
+)
 from pismor.admin.deps import Principal, get_settings, require
 from pismor.admin.schemas import ConfigBackupOut, ConfigValidateIn, ConfigWriteIn, ConfigWriteOut
 from pismor.core.comments import collect_comments_from_data
@@ -29,6 +33,7 @@ def _parse_payload(payload: ConfigValidateIn | ConfigWriteIn):
             raw = {}
         return raw, payload.yaml
     if payload.data is not None:
+        normalize_request_params(payload.data)
         return payload.data, None
     raise HTTPException(status_code=422, detail="yaml 或 data 必须提供一个")
 

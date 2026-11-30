@@ -111,8 +111,8 @@ def check_taxonomy(
     """维度与主题校验，返回 (归一后 topic, errors, warnings)。
 
     顺序固定：维度存在 → normalize_topic（别名归一并判词表，ValueError 即词表外）
-    → disabled_topics → 前缀 ~+! → 长度 ≤128。allow_foreign=False（新建）时
-    词表外/停用/前缀是硬错误；True（编辑）时降级为 warning——编辑只改存量
+    → disabled_topics → 长度 ≤128。allow_foreign=False（新建）时
+    词表外/停用是硬错误；True（编辑）时降级为 warning——编辑只改存量
     条目，不能因词表演进堵死存量数据的修改路径。维度不存在始终是 error。
     """
     errors: list[FieldError] = []
@@ -138,8 +138,6 @@ def check_taxonomy(
             warnings.append("主题已停用；停用只阻止新条目，存量条目仍可编辑")
         else:
             errors.append(FieldError("topic", "disabled", "主题已停用，不能新建条目"))
-    if normalized.startswith(("~", "+", "!")):
-        errors.append(FieldError("topic", "prefix", "主题不能以 ~、+、! 开头"))
     if len(normalized) > _KEY_MAX_LEN:
         message = "主题不能超过 128 字"
         if allow_foreign:

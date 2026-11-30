@@ -14,6 +14,13 @@ llm:
   user_agent: ~                   # 配置后请求头注入 User-Agent（网关 UA 白名单场景）；~ = httpx 原生 UA
   structured_output_param: "response_format"   # 参数名；置空 "" 则不带；三家均用 response_format
   structured_output_type: "json_object"        # json_schema=OpenAI 强约束；json_object=DeepSeek/GLM 仅保证合法 JSON
+  request_params:                              # 额外请求体参数，最后合并、优先级最高；model/messages 不可覆盖
+    # temperature: 0                           # 例：采样温度
+    # reasoning_effort: medium                 # 例：思考级别（OpenAI 系）
+    # thinking: { type: enabled }              # 例：思考开关（GLM/Qwen 系）
+    thinking:
+      type: enabled
+    reasoning_effort: low
 
 embedding:
   enabled: true                  # 启用后装配增加向量召回；关闭则只走词面匹配

@@ -10,6 +10,7 @@ import type {
   ConfigWriteResult,
 } from '@/api/types'
 import ConfigField from '@/components/ConfigField.vue'
+import JsonObjectEditor from '@/components/JsonObjectEditor.vue'
 import KeywordListEditor from '@/components/KeywordListEditor.vue'
 import TopicAliasesEditor from '@/components/TopicAliasesEditor.vue'
 import TopicOverridesEditor from '@/components/TopicOverridesEditor.vue'
@@ -63,6 +64,20 @@ function fieldValue(section: string, key: string): any {
 
 function setField(section: string, key: string, value: any): void {
   sectionData(section)[key] = value
+}
+
+function isJsonObject(value: any): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isWideField(value: any): boolean {
+  return Array.isArray(value) || isJsonObject(value)
+}
+
+const objectValidity = ref<Record<string, boolean>>({})
+
+function setObjectValidity(section: string, key: string, ok: boolean): void {
+  objectValidity.value[`${section}.${key}`] = ok
 }
 
 function hint(path: string): string | undefined {
@@ -185,6 +200,10 @@ async function saveSettings(): Promise<void> {
     const empty = firstEmptyListField()
     if (empty) {
       error.value = `${empty} 至少保留一个取值`
+      return
+    }
+    if (Object.values(objectValidity.value).some((ok) => ok === false)) {
+      error.value = '存在格式不合法的 JSON 对象字段，请先修正'
       return
     }
   }
@@ -411,7 +430,7 @@ onMounted(refreshAll)
               :label="key"
               :hint="hint(`${section}.${key}`)"
               :readonly="isReadonly(`${section}.${key}`)"
-              :wide="Array.isArray(fieldValue(section, key))"
+              :wide="isWideField(fieldValue(section, key))"
             >
               <span
                 v-if="isReadonly(`${section}.${key}`)"
@@ -447,6 +466,12 @@ onMounted(refreshAll)
                 v-else-if="Array.isArray(fieldValue(section, key))"
                 :model-value="fieldValue(section, key)"
                 @update:model-value="(items) => setField(section, key, items)"
+              />
+              <JsonObjectEditor
+                v-else-if="isJsonObject(fieldValue(section, key))"
+                :model-value="fieldValue(section, key)"
+                @update:model-value="(value) => setField(section, key, value)"
+                @validity="(ok) => setObjectValidity(section, key, ok)"
               />
               <el-input
                 v-else

@@ -289,3 +289,46 @@ def test_json_schema_mode_not_double_inject_schema():
     client.chat_json("s", "u", {"name": "n", "schema": {"type": "object"}})
     payload = json.loads(route.calls.last.request.content)
     assert payload["messages"][0]["content"] == "s"
+
+
+@respx.mock
+def test_request_params_merged_last():
+    route = respx.post("https://llm.test/v1/chat/completions").respond(
+        json={"choices": [{"message": {"content": "{}"}}]})
+    client = LLMClient(LLMSettings(
+        endpoint="https://llm.test/v1", model="m", api_key_env="TEST_KEY",
+        request_params={"temperature": 0, "reasoning_effort": "medium",
+                        "response_format": {"type": "json_object"}}))
+    client.chat_json("s", "u", {"name": "n", "schema": {"type": "object"}})
+    payload = json.loads(route.calls.last.request.content)
+    assert payload["temperature"] == 0
+    assert payload["reasoning_effort"] == "medium"
+    assert payload["response_format"] == {"type": "json_object"}  # 覆盖内建
+    assert payload["model"] == "m"
+
+
+@respx.mock
+def test_request_params_cannot_override_model_or_messages():
+    route = respx.post("https://llm.test/v1/chat/completions").respond(
+        json={"choices": [{"message": {"content": "{}"}}]})
+    client = LLMClient(LLMSettings(
+        endpoint="https://llm.test/v1", model="m", api_key_env="TEST_KEY",
+        request_params={"model": "evil", "messages": [], "top_p": 0.9}))
+    client.chat_json("s", "u", {"name": "n", "schema": {}})
+    payload = json.loads(route.calls.last.request.content)
+    assert payload["model"] == "m"
+    assert payload["messages"] == [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "u"},
+    ]
+    assert payload["top_p"] == 0.9
+
+
+@respx.mock
+def test_request_params_empty_absent():
+    route = respx.post("https://llm.test/v1/chat/completions").respond(
+        json={"choices": [{"message": {"content": "{}"}}]})
+    client = LLMClient(LLMSettings(endpoint="https://llm.test/v1", model="m", api_key_env="TEST_KEY"))
+    client.chat_json("s", "u", {"name": "n", "schema": {}})
+    payload = json.loads(route.calls.last.request.content)
+    assert set(payload) == {"model", "messages", "response_format"}

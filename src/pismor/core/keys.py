@@ -25,18 +25,14 @@ def display_key(dimension: str, topic: str, variant: str = VARIANT_NORMAL,
                 seq: int = 0) -> str:
     """人类可读键，仅展示/提示词用；非唯一。
 
-    形态与旧行键对齐（`dimension_topic`、`+topic`、`~topic`、`!topic`），
-    方便管理端和抽取提示词沿用旧观感；不要用它做数据库引用。
+    规范行为 `dimension_topic`；其余变体追加 `@variant`，同变体多行再带
+    `:seq`（seq<=1 省略），以便审计定位与 known_ids 区分轨迹/冲突行。
+    不要用它做数据库引用。
     """
-    if variant == VARIANT_CONFLICT:
-        suffix = f":{seq}" if seq > 1 else ""
-        return f"{dimension}_+{topic}{suffix}"
-    if variant == VARIANT_TRACE:
-        return f"{dimension}_~{topic}"
-    if variant == VARIANT_SNAPSHOT:
-        suffix = f":{seq}" if seq > 1 else ""
-        return f"{dimension}_!{topic}{suffix}"
-    return f"{dimension}_{topic}"
+    if variant == VARIANT_NORMAL:
+        return f"{dimension}_{topic}"
+    suffix = f":{seq}" if seq > 1 else ""
+    return f"{dimension}_{topic}@{variant}{suffix}"
 
 
 def canonical_ids(ids) -> str:

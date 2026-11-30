@@ -112,6 +112,8 @@ export LLM_API_KEY=sk-...
 export EMBEDDING_API_KEY=...   # 启用向量召回时才需要
 ```
 
+`llm.request_params` 是任意 OpenAI 兼容请求体参数的出口（`temperature`、`top_p`、`reasoning_effort`、`thinking` 等），最后合并、优先级最高，但 `model` / `messages` 不可覆盖；留空即不传。该段变更需重启。
+
 `embedding` 段不能整段省略；即使 `enabled: false`，也要保留 `endpoint / model / api_key_env / dimensions / batch_size`。关闭后不建向量表、不发起请求，装配只走 BM25。没有可用的 embedding 服务时，直接把 `enabled` 置 `false`。
 
 ### 4. 启动

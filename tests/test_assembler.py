@@ -96,11 +96,12 @@ def seeded_degraded(conn):
 
 @pytest.fixture
 def seeded_conflict_pair(conn):
-    # 矛盾双存：'+' 变形 topic（writer 约定），对称互标，formal 置信更高
+    # 矛盾双存：同 topic 的 conflict 变体，对称互标，formal 置信更高
     _entry(conn, "preference", "style", "写作偏好正式文体",
-           conf=0.9, conflict_with='["preference_+style"]')
-    _entry(conn, "preference", "+style", "写作偏好口语化",
-           status="degraded", conf=0.65, conflict_with='["preference_style"]')
+           entry_id="ent_formal", conf=0.9, conflict_with='["ent_casual"]')
+    _entry(conn, "preference", "style", "写作偏好口语化",
+           entry_id="ent_casual", status="degraded", conf=0.65,
+           variant="conflict", variant_seq=1, conflict_with='["ent_formal"]')
     conn.commit()
 
 
@@ -164,13 +165,13 @@ def test_degraded_prefixed(conn, seeded_degraded):
 def test_clarification_pair_detected(conn, seeded_conflict_pair):
     pack = assemble(conn, None, "w", "u1", policy=AssemblePolicy(budget=2000))
     assert pack["clarification_needed"][0]["conflicting_ids"] == \
-        ["preference_style", "preference_+style"]
+        ["ent_formal", "ent_casual"]
     assert conn.execute("SELECT COUNT(*) c FROM pending_clarifications").fetchone()["c"] == 1
 
 
 def test_asymmetric_conflict_not_reported(conn, seeded_conflict_pair):
     # 单向标记（对方未回标）不是矛盾对，不进澄清
-    conn.execute("UPDATE entries SET conflict_with=NULL WHERE id='preference_style'")
+    conn.execute("UPDATE entries SET conflict_with=NULL WHERE id='ent_formal'")
     conn.commit()
     pack = assemble(conn, None, "w", "u1", policy=AssemblePolicy(budget=2000))
     assert pack["clarification_needed"] == []
@@ -320,19 +321,21 @@ def test_dimensions_filters_related_only(conn, seeded):
 
 def test_multiple_pairs_same_second_all_reported(conn):
     # I-3：同秒两个互不相关矛盾对 → 两条澄清 + 两行 pending，互不覆盖
-    _entry(conn, "preference", "style", "正式",
-           conflict_with='["preference_+style"]')
-    _entry(conn, "preference", "+style", "随意", status="degraded",
-           conflict_with='["preference_style"]')
-    _entry(conn, "preference", "lang", "Python",
-           conflict_with='["preference_+lang"]')
-    _entry(conn, "preference", "+lang", "Go", status="degraded",
-           conflict_with='["preference_lang"]')
+    _entry(conn, "preference", "style", "正式", entry_id="style_a",
+           conflict_with='["style_b"]')
+    _entry(conn, "preference", "style", "随意", entry_id="style_b",
+           status="degraded", variant="conflict", variant_seq=1,
+           conflict_with='["style_a"]')
+    _entry(conn, "preference", "lang", "Python", entry_id="lang_a",
+           conflict_with='["lang_b"]')
+    _entry(conn, "preference", "lang", "Go", entry_id="lang_b",
+           status="degraded", variant="conflict", variant_seq=1,
+           conflict_with='["lang_a"]')
     conn.commit()
     pack = assemble(conn, None, "w", "u1", policy=AssemblePolicy(budget=2000))
     pairs = {frozenset(item["conflicting_ids"]) for item in pack["clarification_needed"]}
-    assert pairs == {frozenset(("preference_style", "preference_+style")),
-                     frozenset(("preference_lang", "preference_+lang"))}
+    assert pairs == {frozenset(("style_a", "style_b")),
+                     frozenset(("lang_a", "lang_b"))}
     assert conn.execute("SELECT COUNT(*) c FROM pending_clarifications").fetchone()["c"] == 2
 
 

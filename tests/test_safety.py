@@ -42,7 +42,6 @@ def test_normalize_topic_alias(taxonomy):
 
 
 def test_topics_near():
-    assert topics_near("~phone", "phone") is True
     assert topics_near("phone", "phone call") is True
     assert topics_near("phone call", "phone, hangup") is True
     assert topics_near("a", "b") is False

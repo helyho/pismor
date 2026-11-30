@@ -178,6 +178,68 @@ def test_settings_validate_accepts_normalized_paths():
     assert not any("只读字段" in item for item in report["errors"])
 
 
+def test_settings_validate_request_params_must_be_mapping():
+    settings = load_settings(Path("config/settings.example.yaml"))
+    raw = settings_to_data(settings)
+    raw["llm"]["request_params"] = ["temperature", 0]
+    report = validate_settings(raw, settings)
+    assert report["ok"] is False
+    assert any("llm.request_params" in item for item in report["errors"])
+
+
+def test_settings_validate_request_params_cannot_override_protected():
+    settings = load_settings(Path("config/settings.example.yaml"))
+    raw = settings_to_data(settings)
+    raw["llm"]["request_params"] = {"model": "evil", "temperature": 0}
+    report = validate_settings(raw, settings)
+    assert report["ok"] is False
+    assert any("model" in item for item in report["errors"])
+
+
+def test_settings_validate_request_params_marks_restart():
+    settings = load_settings(Path("config/settings.example.yaml"))
+    raw = settings_to_data(settings)
+    raw["llm"]["request_params"] = {"temperature": 0}
+    report = validate_settings(raw, settings)
+    assert report["ok"] is True, report["errors"]
+    assert "llm.request_params" in report["restart_required"]
+    assert not any(
+        path.startswith("llm.request_params") for path in report["applied"]
+    )
+
+
+def test_settings_validate_parses_request_params_json_string():
+    settings = load_settings(Path("config/settings.example.yaml"))
+    raw = settings_to_data(settings)
+    raw["llm"]["request_params"] = (
+        '{"thinking": {"type": "enabled"}, "reasoning_effort": "low"}'
+    )
+    report = validate_settings(raw, settings)
+    assert report["ok"] is True, report["errors"]
+    assert report["settings"]["llm"]["request_params"] == {
+        "thinking": {"type": "enabled"},
+        "reasoning_effort": "low",
+    }
+
+
+def test_settings_save_parses_request_params_json_string(tmp_path):
+    client = _app(tmp_path)
+    doc = client.get("/admin/api/config/settings").json()
+    data = doc["data"]
+    data["llm"]["request_params"] = (
+        '{"thinking": {"type": "enabled"}, "reasoning_effort": "low"}'
+    )
+    response = client.put(
+        "/admin/api/config/settings",
+        json={"expected_version": doc["version"], "data": data},
+    )
+    assert response.status_code == 200, response.text
+    assert client.app.state.settings_store.current().llm.request_params == {
+        "thinking": {"type": "enabled"},
+        "reasoning_effort": "low",
+    }
+
+
 def test_taxonomy_validate_rejects_alias_not_in_topics(tmp_path):
     client = _app(tmp_path)
     doc = client.get("/admin/api/config/taxonomy").json()

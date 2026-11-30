@@ -398,7 +398,7 @@ def test_clarification_closes_conflict_loop(client, conn, fake_llm):
     plus = conn.execute(
         "SELECT status, degraded_reason, confidence, archived_at FROM entries"
         " WHERE topic='style' AND variant='conflict'").fetchone()
-    # '+' 变形行按裁决归档为轨迹，不得原样 active（C-2/T14）
+    # conflict 变体行按裁决归档为轨迹，不得原样 active（C-2/T14）
     assert plus["status"] == "archived" and plus["archived_at"] is not None
     main = conn.execute(
         "SELECT body, status FROM entries WHERE topic='style' AND variant='normal'").fetchone()
@@ -408,7 +408,7 @@ def test_clarification_closes_conflict_loop(client, conn, fake_llm):
 
 
 def test_decision_advances_version_and_clears_conflict(client, conn):
-    # I-2：decision 刷 updated_at（同版本二次判定 noop）+ '+' 行收尾移出复核队列
+    # I-2：decision 刷 updated_at（同版本二次判定 noop）+ conflict 行收尾移出复核队列
     _seed_conflict_pair(conn)
     plus_id = conn.execute(
         "SELECT id FROM entries WHERE topic='style' AND variant='conflict'").fetchone()[0]

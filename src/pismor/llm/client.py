@@ -56,6 +56,11 @@ class LLMClient:
             if self._settings.structured_output_type == "json_schema":
                 fmt["json_schema"] = schema
             payload[self._settings.structured_output_param] = fmt
+        # 额外请求参数最后合并：可覆盖 response_format 等内建键；model/messages
+        # 受保护，避免一份配置击穿请求骨架。
+        for key, value in (self._settings.request_params or {}).items():
+            if key not in ("model", "messages"):
+                payload[key] = value
         return self._http().post(self._url, headers=self._headers(), json=payload)
 
     def _backoff(self, attempt: int, response: httpx.Response | None = None) -> float:

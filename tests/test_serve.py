@@ -45,11 +45,10 @@ def _seed(conn, *, us="w", uid="u1", dim="preference", topic="lang", status="act
         " VALUES (?,?,?,?,?,0.9,?,?,?,?,?,?,?)",
         (us, uid, dim, topic, f"{dim}_{topic}", status, body, body[:20], created, created,
          created, topic_new))
-    if not topic.startswith("~"):
-        conn.execute(
-            "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (f"{dim}_{topic}", us, uid, "text", "seed", quote, "explicit"))
+    conn.execute(
+        "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (f"{dim}_{topic}", us, uid, "text", "seed", quote, "explicit"))
     conn.commit()
 
 

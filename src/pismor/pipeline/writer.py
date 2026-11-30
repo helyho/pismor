@@ -2,7 +2,7 @@
 
 形状裁决（计划裁决 5/6 + 上游裁决 a/b/c）：
 - 唯一键 (user_source,user_id,dimension,topic,variant,variant_seq)；normal 每键最多 1 行，
-  conflict/trace/snapshot 按 variant_seq 递增共存，topic 不再做前缀变形：
+  conflict/trace/snapshot 按 variant_seq 递增共存：
   UPDATE = 原 normal 行覆盖写入新值（status 恢复 active），旧值复制为 trace 变体
   （superseded_by 指向原 id，sources 迁到 trace），审计与装配按 variant/status 过滤。
 - CONFLICT 同 key 双存：新建 conflict 变体行并双向 conflict_with；
@@ -10,7 +10,7 @@
   "taboo 出全句、对方曾观察"依赖双向标记），不降置信不降状态；preference 侧直接 degraded。
 - 行键为稳定 id（keys.new_id）：entries.id = sources.entry_id；topic/variant 仅业务字段；
   旧裸 id 由 init_schema 迁移，跨行关联标记同形。
-- pending_review 不阻塞演进：同 key 新证据先把待复核行移入 "!" 快照（仍在复核队列），
+- pending_review 不阻塞演进：同 key 新证据先把待复核行转为 snapshot 变体（仍在复核队列），
   再写入规范 active 行（spec §10/§14，I-2）。
 - 引用完整性由本写入器事务保证：entries 与 sources 同事务写入。
 - 向量在写事务外批量预先计算（网络 IO 不持有 WAL 写锁），库内向量按 L2 归一化后写入
@@ -212,7 +212,7 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
     if old is None:
         raise IllegalTransition(f"UPDATE target not found: {target}")
     if old["status"] == "pending_review":
-        # 待复核行不阻塞演进：移入 "!" 快照继续留在队列，规范键写入新 active 行
+        # 待复核行不阻塞演进：转为 snapshot 变体继续留在队列，规范键写入新 active 行
         _release_pending(conn, us, uid, old, now)
         entry_id = _insert_entry(conn, us, uid, c, status="active", now=now,
                                  origin_type=origin_type, origin_ref=origin_ref)
@@ -424,7 +424,7 @@ def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -
     if old is None:
         raise IllegalTransition(f"CONFLICT target not found: {target}")
     taboo = _find_taboo(conn, us, uid, c)
-    # 同 key 主键唯一 → 矛盾双存行 topic 加 "+" 前缀变形落库（复核/澄清任务按标记关联）
+    # 同 key 主键唯一 → 矛盾双存行以 conflict 变体落库（复核/澄清任务按 conflict_with 关联）
     conflict_ids = [old["id"]]
     if taboo:
         conflict_ids.append(taboo["id"])

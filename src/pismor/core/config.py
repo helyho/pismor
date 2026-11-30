@@ -51,6 +51,11 @@ class LLMSettings:
     structured_output_type: str = field(
         default="json_schema", metadata=_rule(restart=True)
     )
+    # 任意 OpenAI 兼容请求体参数（temperature / top_p / reasoning_effort /
+    # thinking 等）；最后合并、优先级最高，但 model 与 messages 受保护不可覆盖
+    request_params: dict[str, typing.Any] = field(
+        default_factory=dict, metadata=_rule(restart=True)
+    )
 
 
 @dataclass(frozen=True)
@@ -234,6 +239,8 @@ def _section(raw: dict, name: str, cls, unknown: list[str] | None = None):
         v = kwargs.get(f.name)
         if isinstance(v, list) and typing.get_origin(f.type) is tuple:
             kwargs[f.name] = tuple(v)
+        if typing.get_origin(f.type) is dict and v is None:
+            kwargs[f.name] = {}
         if f.type is Path and isinstance(v, str):
             kwargs[f.name] = Path(v)
     if unknown is not None:

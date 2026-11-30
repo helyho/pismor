@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,28 @@ from pismor.core.config import (
 READONLY_SETTINGS = readonly_fields()
 PATH_SETTINGS = path_fields()
 UNUSED_TAXONOMY_META = {"id_pattern", "entry_language", "scenario"}
+
+
+def normalize_request_params(raw: dict) -> None:
+    """兼容把 JSON 对象写成字符串的表单/手写配置。
+
+    旧版结构化表单对对象字段只给文本框，提交的是 JSON 字符串；能解析成
+    mapping 就原地替换，解析失败保持原样交给 validate_settings 报错。
+    只作用于 llm.request_params，YAML 模式保存原始文本时不受影响。
+    """
+    if not isinstance(raw, dict):
+        return
+    llm = raw.get("llm")
+    if not isinstance(llm, dict):
+        return
+    extra = llm.get("request_params")
+    if isinstance(extra, str) and extra.strip():
+        try:
+            parsed = json.loads(extra)
+        except ValueError:
+            return
+        if isinstance(parsed, dict):
+            llm["request_params"] = parsed
 
 
 def _comparable(path: str, value: Any) -> Any:
@@ -75,12 +98,15 @@ def _num_errors(data: dict, path: str, *, lo=None, hi=None, integer=False) -> li
 
 
 def _settings_restart_paths(changes: list[dict]) -> list[str]:
+    """命中重启字段，含其嵌套子键（如 llm.request_params.temperature）。"""
     restart = restart_fields()
     return sorted(
         {
-            change["path"]
+            root
             for change in changes
-            if change["path"] in restart and change["path"] not in READONLY_SETTINGS
+            for root in restart
+            if (change["path"] == root or change["path"].startswith(root + "."))
+            and root not in READONLY_SETTINGS
         }
     )
 
@@ -102,6 +128,7 @@ def validate_settings(
             "restart_required": [],
             "applied": [],
         }
+    normalize_request_params(raw)
     unknown: list[str] = []
     try:
         new_settings, unknown = parse_settings_strict(
@@ -125,6 +152,16 @@ def validate_settings(
             hi=rule.get("max"),
             integer=bool(rule.get("integer")),
         )
+
+    llm_raw = raw.get("llm") or {}
+    if isinstance(llm_raw, dict) and llm_raw.get("request_params") is not None:
+        extra = llm_raw["request_params"]
+        if not isinstance(extra, dict):
+            errors.append("llm.request_params 必须是 mapping")
+        else:
+            for protected in ("model", "messages"):
+                if protected in extra:
+                    errors.append(f"llm.request_params 不能覆盖受保护字段 {protected}")
 
     for path in unknown:
         warnings.append(f"{path}: 未知配置项，已忽略（原文件中的该键会保留）")
@@ -152,7 +189,11 @@ def validate_settings(
         if change["path"] in READONLY_SETTINGS:
             errors.append(f"{change['path']}: 只读字段，不能在线修改")
     restart = _settings_restart_paths(changes)
-    applied = [c["path"] for c in changes if c["path"] not in restart]
+    applied = [
+        c["path"] for c in changes
+        if not any(c["path"] == root or c["path"].startswith(root + ".")
+                   for root in restart)
+    ]
 
     taxonomy_path = new_settings.taxonomy_path
     if not taxonomy_path.exists():

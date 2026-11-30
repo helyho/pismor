@@ -177,7 +177,7 @@ def test_low_confidence_does_not_revive_degraded(conn, embedder_stub):
     assert row["status"] == "degraded" and row["body"] == "旧值"
     assert row["confidence"] == 0.65          # 低置信候选不得覆盖原置信
     assert row["reinforcements"] == 3 and row["last_reinforced_at"] == NOW  # 仍计一次强化
-    assert conn.execute("SELECT COUNT(*) c FROM entries WHERE topic LIKE '~%'").fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM entries WHERE variant='trace'").fetchone()["c"] == 0
     assert conn.execute("SELECT COUNT(*) c FROM sources").fetchone()["c"] == 0
     hist = conn.execute(
         "SELECT * FROM review_history WHERE decision='revive_rejected'").fetchone()

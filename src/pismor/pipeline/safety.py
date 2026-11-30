@@ -74,9 +74,7 @@ def quote_is_negated(quote: str) -> bool:
 
 
 def topics_near(a: str, b: str) -> bool:
-    """近似同主题：剥 ~/+ 前缀后相等、一方为另一方子串、或共享词根（分隔符首段）。"""
-    a = a.lstrip("~+")
-    b = b.lstrip("~+")
+    """近似同主题：相等、一方为另一方子串、或共享词根（分隔符首段）。"""
     if a == b or a in b or b in a:
         return True
     root = lambda t: re.split(r"[\W_]+", t)[0]  # noqa: E731 首段词根

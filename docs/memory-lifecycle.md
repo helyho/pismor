@@ -216,7 +216,7 @@ POST /events
 
 - `orphan` 候选：直接输出 `ORPHAN`，不调 LLM。
 - 无同键条目：
-  1. 先做近邻互斥检测：只检查 `taboo ↔ preference`、`active`、排除 `~/+/!`、LIMIT 5；
+  1. 先做近邻互斥检测：只检查 `taboo ↔ preference`、`active`、排除 `trace`/`snapshot` 变体、LIMIT 5；
   2. LLM 判定互斥 → `CONFLICT`，否则 `ADD`。
 - 同键存在：
   - 旧行 `pending_review` → 直接 `UPDATE`（不再问 LLM，避免队列自我阻塞）；
@@ -595,7 +595,7 @@ AND julianday(updated_at) < julianday(now) - 180
 | `quote_required` | 非归档（trace）行必须至少有一条证据 |
 | `inferred_cap` | inferred 证据的条目置信不得 > 0.8 |
 | `unique_key` | 六元组 (用户, 维度, 主题, variant, variant_seq) 不得重复；normal 每键最多一行 |
-| `status_consistency` | variant/status 约束（normal 不得 archived；conflict 仅 active/degraded/archived；trace 必 superseded 且有 archived_at；snapshot 必 pending；normal seq=0；无前缀断言） |
+| `status_consistency` | variant/status 约束（normal 不得 archived；conflict 仅 active/degraded/archived；trace 必 superseded 且有 archived_at；snapshot 必 pending；normal seq=0） |
 | `instruction_pattern` | 正文命中指令注入模式 |
 
 审计只读；`flag_violations` 是唯一的标记动作。

@@ -138,13 +138,6 @@ def test_check_taxonomy_disabled(taxonomy):
     assert warnings_w == ["主题已停用；停用只阻止新条目，存量条目仍可编辑"]
 
 
-def test_check_taxonomy_prefix_rejected(taxonomy):
-    for topic in ("~style", "+style", "!style"):
-        _, errors, _ = check_taxonomy(
-            taxonomy, "preference", topic, allow_foreign=False)
-        assert "prefix" in [e.code for e in errors], topic
-
-
 def test_check_taxonomy_topic_too_long(taxonomy):
     _, errors, _ = check_taxonomy(
         taxonomy, "preference", "x" * 129, allow_foreign=False)
@@ -355,11 +348,6 @@ def test_check_entry_create_disabled_hard_reject(conn, taxonomy):
     tax = _disable_topics(taxonomy, "preference", ["style"])
     result = check_entry_create(conn, tax, **_create_kwargs())
     assert [(e.field, e.code) for e in result.errors] == [("topic", "disabled")]
-
-
-def test_check_entry_create_prefix_rejected(conn, taxonomy):
-    result = check_entry_create(conn, taxonomy, **_create_kwargs(topic="~style"))
-    assert "prefix" in [e.code for e in result.errors]
 
 
 def test_check_entry_create_instruction_code(conn, taxonomy):

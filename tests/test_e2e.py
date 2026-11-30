@@ -164,7 +164,7 @@ def test_full_lifecycle(client_with_script, db):
     assert "正式书面语" in item["question"] and "随意自然" in item["question"]
     assert db.execute("SELECT COUNT(*) FROM pending_clarifications").fetchone()[0] == 1
 
-    # 3) 用户回答 → LLM 规范化 → 覆盖规范行并归档 '+' 行
+    # 3) 用户回答 → LLM 规范化 → 覆盖规范行并归档 conflict 变体行
     assert _post(client, llm, conv("evt_3", answer, turn=3)).status_code == 202
     main = _entry(db, "preference", "style")
     opposed = _entry(db, "preference", "style", variant="conflict")
@@ -172,7 +172,7 @@ def test_full_lifecycle(client_with_script, db):
     assert main["status"] == "active" and main["body"] == "日常聊天回复随意自然"
     assert main["body"] != answer and main["summary"] == "聊天随意自然"
     assert main["conflict_with"] is None and opposed["conflict_with"] is None
-    # '+' 变形行按裁决归档为轨迹，不得原样 active（T14）
+    # conflict 变体行按裁决归档为轨迹，不得原样 active（T14）
     assert opposed["status"] == "archived" and opposed["archived_at"] == NOW
     assert db.execute("SELECT COUNT(*) FROM pending_clarifications").fetchone()[0] == 0
     kinds = [r["kind"] for r in db.execute(
@@ -220,7 +220,7 @@ def test_repeated_get_keeps_clarification(client_with_script, db):
 
 
 def test_clarification_updates_canonical_main_row(client_with_script, db):
-    # ② 新证据置信更高（0.95 > 旧行 0.90）→ conflicting_ids 首项是 '+style' 变形行，
+    # ② 新证据置信更高（0.95 > 旧行 0.90）→ conflicting_ids 首项是 conflict 变体行，
     # 回答仍必须写规范主行 preference_style，变形行只清冲突标记
     pref_v1 = cand("preference", "style", "回复使用正式书面语", "正式书面语",
                    "以后回复都用正式书面语", confidence=0.9)
@@ -252,7 +252,7 @@ def test_clarification_updates_canonical_main_row(client_with_script, db):
     assert main["status"] == "active" and main["body"] == "回复保持正式书面语"
     assert main["body"] != answer and len(main["summary"]) <= 20
     assert main["conflict_with"] is None and plus["conflict_with"] is None
-    assert plus["status"] == "archived"  # '+' 行归档，不复活为 active
+    assert plus["status"] == "archived"  # conflict 行归档，不复活为 active
     assert db.execute("SELECT COUNT(*) FROM pending_clarifications").fetchone()[0] == 0
     assert client.get("/memory/webchat/u1?budget=2000").json()["clarification_needed"] == []
 

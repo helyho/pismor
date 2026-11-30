@@ -120,6 +120,19 @@ def test_queue_filters_and_pagination(tmp_path):
     assert res.json()["total"] == 1
     assert res.json()["items"][0]["user_id"] == "u2"
 
+    res = client.get(
+        "/admin/api/review/queue",
+        params={"user_source": "webchat", "user_id": "u1", "entry_id": "preference_a"},
+    )
+    assert res.json()["total"] == 1
+    assert res.json()["items"][0]["entry_id"] == "preference_a"
+
+    res = client.get(
+        "/admin/api/review/queue",
+        params={"user_id": "u2", "entry_id": "preference_a"},
+    )
+    assert res.json()["total"] == 0
+
     res = client.get("/admin/api/review/facets")
     facets = res.json()
     assert {item["value"] for item in facets["dimensions"]} == {"preference", "fact"}

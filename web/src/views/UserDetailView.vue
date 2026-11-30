@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message/style/css'
@@ -8,7 +8,13 @@ import 'element-plus/es/components/message-box/style/css'
 import { Delete, Refresh } from '@element-plus/icons-vue'
 
 import { api, ApiError } from '@/api/client'
-import type { AssembleResult, EntryConflictRow, UserDetail, UserEntry } from '@/api/types'
+import type {
+  AssembleResult,
+  EntryConflictRow,
+  ReviewClarification,
+  UserDetail,
+  UserEntry,
+} from '@/api/types'
 import { useAuthStore } from '@/auth'
 import EntryCreateDialog from '@/components/EntryCreateDialog.vue'
 import EntryDetailDrawer from '@/components/EntryDetailDrawer.vue'
@@ -16,6 +22,7 @@ import EntryEditDialog from '@/components/EntryEditDialog.vue'
 import { formatDateTime } from '@/utils/format'
 
 const route = useRoute()
+const router = useRouter()
 const queryClient = useQueryClient()
 const auth = useAuthStore()
 
@@ -40,9 +47,45 @@ const statusLabels: Record<string, string> = {
   archived: '归档',
 }
 
+const statusClasses: Record<string, string> = {
+  pending_review: 'is-pending',
+  orphan_topic: 'is-orphan',
+  active: 'is-active',
+  degraded: 'is-degraded',
+  archived: 'is-archived',
+}
+
 function statusLabel(status: string): string {
   return statusLabels[status] ?? status
 }
+
+function statusClass(status: string): string {
+  return statusClasses[status] ?? 'is-unknown'
+}
+
+type DetailTab = 'memory' | 'assembly' | 'clarifications'
+const detailTabNames: DetailTab[] = ['memory', 'assembly', 'clarifications']
+
+function normalizeTab(value: unknown): DetailTab {
+  return detailTabNames.includes(value as DetailTab) ? (value as DetailTab) : 'memory'
+}
+
+const activeTab = ref<DetailTab>(normalizeTab(route.query.tab))
+
+watch(activeTab, (tab) => {
+  const query = { ...route.query }
+  if (tab === 'memory') delete query.tab
+  else query.tab = tab
+  void router.replace({ name: 'user-detail', params: route.params, query })
+})
+
+watch(
+  () => route.query.tab,
+  (value) => {
+    const tab = normalizeTab(value)
+    if (tab !== activeTab.value) activeTab.value = tab
+  },
+)
 
 const groupedEntries = computed(() => {
   const groups = new Map<string, UserEntry[]>()
@@ -58,6 +101,60 @@ const groupedEntries = computed(() => {
       (order.indexOf(b[0]) === -1 ? 99 : order.indexOf(b[0])),
   )
 })
+
+const entryById = computed(() => {
+  const map = new Map<string, UserEntry>()
+  for (const entry of detail.value?.entries ?? []) map.set(entry.id, entry)
+  return map
+})
+
+// 与后端 queue_condition 一致：待复核，或冲突双存中未消解的那条。
+function inReviewQueue(entry: UserEntry | undefined): boolean {
+  if (!entry) return false
+  if (entry.status === 'pending_review') return true
+  return (
+    entry.variant === 'conflict'
+    && (entry.status === 'active' || entry.status === 'degraded')
+    && Boolean(entry.conflict_with)
+  )
+}
+
+function firstReviewTarget(item: ReviewClarification): UserEntry | null {
+  for (const id of item.conflicting_ids) {
+    const entry = entryById.value.get(id)
+    if (inReviewQueue(entry)) return entry ?? null
+  }
+  return null
+}
+
+function clarificationTargets(item: ReviewClarification): Array<{
+  id: string
+  entry: UserEntry | null
+  inQueue: boolean
+}> {
+  return item.conflicting_ids.map((id) => {
+    const entry = entryById.value.get(id) ?? null
+    return { id, entry, inQueue: inReviewQueue(entry ?? undefined) }
+  })
+}
+
+function openReview(entryId: string): void {
+  const current = detail.value
+  if (!current || !auth.can('review.read')) return
+  void router.push({
+    name: 'review',
+    query: {
+      user_source: current.user_source,
+      user_id: current.user_id,
+      entry_id: entryId,
+    },
+  })
+}
+
+function openClarification(item: ReviewClarification): void {
+  const entry = firstReviewTarget(item)
+  if (entry) openReview(entry.id)
+}
 
 const drawerVisible = ref(false)
 const drawerTarget = ref<{
@@ -369,139 +466,217 @@ async function purgeUser(): Promise<void> {
         </el-col>
       </el-row>
 
-      <el-card shadow="never" class="section-card" header="记忆">
-        <el-empty v-if="!groupedEntries.length" description="没有记忆" />
-        <section v-for="[dimension, entries] in groupedEntries" :key="dimension" class="dim-group">
-          <h3>
-            {{ dimension }}
-            <el-tag size="small" type="info">{{ entries.length }}</el-tag>
-          </h3>
-          <el-table :data="entries" size="small" border>
-            <el-table-column prop="topic" label="主题" min-width="120" />
-            <el-table-column label="变体" width="110">
-              <template #default="{ row }">{{ row.variant }} #{{ row.variant_seq }}</template>
-            </el-table-column>
-            <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
-            <el-table-column label="状态" width="90">
-              <template #default="{ row }">{{ statusLabel(row.status) }}</template>
-            </el-table-column>
-            <el-table-column label="置信" width="80" align="right">
-              <template #default="{ row }">{{ row.confidence.toFixed(2) }}</template>
-            </el-table-column>
-            <el-table-column prop="reinforcements" label="强化" width="70" align="right" />
-            <el-table-column prop="sources_count" label="证据" width="70" align="right" />
-            <el-table-column label="更新时间" min-width="180">
-              <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
-            </el-table-column>
-            <el-table-column label="" width="130">
-              <template #default="{ row }">
-                <el-button link type="primary" @click="openEntry(row)">查看</el-button>
-                <el-button
-                  v-if="auth.can('memory.write') && !detail.tombstone"
-                  link
-                  type="primary"
-                  @click="openEdit(row)"
+      <el-tabs v-model="activeTab" class="detail-tabs">
+        <el-tab-pane label="记忆" name="memory">
+          <el-card shadow="never" class="section-card">
+            <el-empty v-if="!groupedEntries.length" description="没有记忆" />
+            <section v-for="[dimension, entries] in groupedEntries" :key="dimension" class="dim-group">
+              <h3>
+                {{ dimension }}
+                <el-tag size="small" type="info">{{ entries.length }}</el-tag>
+              </h3>
+              <el-table :data="entries" size="small" border>
+                <el-table-column prop="topic" label="主题" min-width="120" />
+                <el-table-column label="变体" width="110">
+                  <template #default="{ row }">{{ row.variant }} #{{ row.variant_seq }}</template>
+                </el-table-column>
+                <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
+                <el-table-column label="状态" width="90">
+                  <template #default="{ row }">
+                    <span class="status-text" :class="statusClass(row.status)">
+                      {{ statusLabel(row.status) }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="置信" width="80" align="right">
+                  <template #default="{ row }">{{ row.confidence.toFixed(2) }}</template>
+                </el-table-column>
+                <el-table-column prop="reinforcements" label="强化" width="70" align="right" />
+                <el-table-column prop="sources_count" label="证据" width="70" align="right" />
+                <el-table-column label="更新时间" min-width="180">
+                  <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
+                </el-table-column>
+                <el-table-column label="" width="130">
+                  <template #default="{ row }">
+                    <el-button link type="primary" @click="openEntry(row)">查看</el-button>
+                    <el-button
+                      v-if="auth.can('memory.write') && !detail.tombstone"
+                      link
+                      type="primary"
+                      @click="openEdit(row)"
+                    >
+                      编辑
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </section>
+          </el-card>
+        </el-tab-pane>
+
+        <el-tab-pane label="装配预览" name="assembly">
+          <el-card shadow="never" class="section-card">
+            <el-form :inline="true" class="assemble-form" @submit.prevent>
+              <el-form-item label="预算">
+                <el-input-number v-model="budget" :min="1" :max="100000" :step="100" />
+              </el-form-item>
+              <el-form-item label="维度">
+                <el-select
+                  v-model="dimensions"
+                  multiple
+                  clearable
+                  collapse-tags
+                  placeholder="全部相关维度"
+                  style="width: 176px"
                 >
-                  编辑
+                  <el-option
+                    v-for="item in dimensionOptions"
+                    :key="item.dimension"
+                    :label="item.dimension"
+                    :value="item.dimension"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="注入记忆">
+                <el-switch v-model="includeMemory" />
+              </el-form-item>
+              <el-form-item label="话题">
+                <el-input
+                  v-model="queryText"
+                  clearable
+                  placeholder="用于相关集召回，可留空"
+                  style="width: 220px"
+                />
+              </el-form-item>
+              <el-form-item>
+                <el-button
+                  type="primary"
+                  :loading="assembleMutation.isPending.value"
+                  @click="assembleMutation.mutate()"
+                >
+                  生成预览
                 </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </section>
-      </el-card>
+              </el-form-item>
+            </el-form>
 
-      <el-card shadow="never" class="section-card" header="装配预览">
-        <el-form :inline="true" class="assemble-form" @submit.prevent>
-          <el-form-item label="预算">
-            <el-input-number v-model="budget" :min="1" :max="100000" :step="100" />
-          </el-form-item>
-          <el-form-item label="维度">
-            <el-select
-              v-model="dimensions"
-              multiple
-              clearable
-              collapse-tags
-              placeholder="全部相关维度"
-              style="width: 176px"
-            >
-              <el-option
-                v-for="item in dimensionOptions"
-                :key="item.dimension"
-                :label="item.dimension"
-                :value="item.dimension"
+            <template v-if="assembleResult">
+              <div class="assemble-meta">
+                <el-tag size="small">预算用量 {{ assembleResult.budget_used }}</el-tag>
+                <el-tag v-if="assembleResult.merge_task" size="small" type="warning">触发合并任务</el-tag>
+                <el-tag v-if="assembleResult.entries.length" size="small" type="success">
+                  {{ assembleResult.entries.length }} 条注入
+                </el-tag>
+              </div>
+              <el-alert
+                v-for="item in assembleResult.clarification_needed"
+                :key="item.question"
+                type="info"
+                :closable="false"
+                :title="item.question"
+                :description="`涉及：${item.conflicting_ids.join('、')}`"
               />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="注入记忆">
-            <el-switch v-model="includeMemory" />
-          </el-form-item>
-          <el-form-item label="话题">
-            <el-input
-              v-model="queryText"
-              clearable
-              placeholder="用于相关集召回，可留空"
-              style="width: 220px"
-            />
-          </el-form-item>
-          <el-form-item>
-            <el-button
-              type="primary"
-              :loading="assembleMutation.isPending.value"
-              @click="assembleMutation.mutate()"
-            >
-              生成预览
-            </el-button>
-          </el-form-item>
-        </el-form>
+              <el-table :data="assembleResult.entries" size="small" border empty-text="没有记忆进入预算">
+                <el-table-column prop="id" label="记忆" min-width="180" />
+                <el-table-column prop="text" label="注入文本" min-width="300" show-overflow-tooltip />
+                <el-table-column label="置信" width="80" align="right">
+                  <template #default="{ row }">{{ row.confidence.toFixed(2) }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="90">
+                  <template #default="{ row }">
+                    <span class="status-text" :class="statusClass(row.status)">
+                      {{ statusLabel(row.status) }}
+                    </span>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <section v-if="assembleResult.rendered" class="render-preview">
+                <h4>注入文本</h4>
+                <pre>{{ assembleResult.rendered }}</pre>
+              </section>
+            </template>
+          </el-card>
+        </el-tab-pane>
 
-        <template v-if="assembleResult">
-          <div class="assemble-meta">
-            <el-tag size="small">预算用量 {{ assembleResult.budget_used }}</el-tag>
-            <el-tag v-if="assembleResult.merge_task" size="small" type="warning">触发合并任务</el-tag>
-            <el-tag v-if="assembleResult.entries.length" size="small" type="success">
-              {{ assembleResult.entries.length }} 条注入
-            </el-tag>
-          </div>
-          <el-alert
-            v-for="item in assembleResult.clarification_needed"
-            :key="item.question"
-            type="info"
-            :closable="false"
-            :title="item.question"
-            :description="`涉及：${item.conflicting_ids.join('、')}`"
-          />
-          <el-table :data="assembleResult.entries" size="small" border empty-text="没有记忆进入预算">
-            <el-table-column prop="id" label="记忆" min-width="180" />
-            <el-table-column prop="text" label="注入文本" min-width="300" show-overflow-tooltip />
-            <el-table-column label="置信" width="80" align="right">
-              <template #default="{ row }">{{ row.confidence.toFixed(2) }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="90">
-              <template #default="{ row }">{{ statusLabel(row.status) }}</template>
-            </el-table-column>
-          </el-table>
-          <section v-if="assembleResult.rendered" class="render-preview">
-            <h4>注入文本</h4>
-            <pre>{{ assembleResult.rendered }}</pre>
-          </section>
-        </template>
-      </el-card>
-
-      <el-card
-        v-if="detail.clarifications.length"
-        shadow="never"
-        class="section-card"
-        header="待确认问题"
-      >
-        <el-alert
-          v-for="item in detail.clarifications"
-          :key="`${item.issued_at}-${item.question}`"
-          type="info"
-          :closable="false"
-          :title="item.question"
-          :description="`涉及：${item.conflicting_ids.join('、')}；有效期 ${item.ttl_days} 天`"
-        />
-      </el-card>
+        <el-tab-pane name="clarifications">
+          <template #label>
+            <span class="detail-tab-label">
+              待确认问题
+              <el-tag
+                v-if="detail.clarifications.length"
+                size="small"
+                type="warning"
+                effect="plain"
+                round
+              >
+                {{ detail.clarifications.length }}
+              </el-tag>
+            </span>
+          </template>
+          <el-card shadow="never" class="section-card">
+            <el-empty v-if="!detail.clarifications.length" description="没有待确认问题" />
+            <template v-else>
+              <p class="clarification-tip">
+                点击问题或其中一条记忆，跳到复核页选中该记录后可直接处理。
+              </p>
+              <div
+                v-for="item in detail.clarifications"
+                :key="`${item.issued_at}-${item.question}`"
+                class="clarification-card"
+                :class="{ 'is-actionable': Boolean(firstReviewTarget(item)) }"
+                @click="openClarification(item)"
+              >
+                <div class="clarification-head">
+                  <span class="clarification-question">{{ item.question }}</span>
+                  <el-tag size="small" type="info" effect="plain">
+                    有效期 {{ item.ttl_days }} 天
+                  </el-tag>
+                </div>
+                <div class="clarification-targets">
+                  <el-tooltip
+                    v-for="target in clarificationTargets(item)"
+                    :key="target.id"
+                    placement="top"
+                    :content="target.inQueue ? '跳到复核页处理这条记忆' : '该记忆已不在复核队列'"
+                  >
+                    <span class="clarification-target">
+                      <el-button
+                        size="small"
+                        plain
+                        :type="target.inQueue ? 'primary' : 'info'"
+                        :disabled="!target.inQueue || !auth.can('review.read')"
+                        @click.stop="openReview(target.id)"
+                      >
+                        {{ target.entry?.summary ?? target.id }}
+                      </el-button>
+                      <span v-if="!target.entry" class="clarification-target-note">记忆已删除</span>
+                      <span v-else-if="!target.inQueue" class="clarification-target-note">
+                        已不在复核队列
+                      </span>
+                    </span>
+                  </el-tooltip>
+                </div>
+                <div class="clarification-foot">
+                  <span class="muted clarification-ids">
+                    涉及 ID：{{ item.conflicting_ids.join('、') }}
+                  </span>
+                  <el-button
+                    v-if="firstReviewTarget(item)"
+                    link
+                    type="primary"
+                    :disabled="!auth.can('review.read')"
+                    @click.stop="openClarification(item)"
+                  >
+                    去复核
+                  </el-button>
+                  <span v-else class="clarification-target-note">
+                    相关记忆均已处理，问题待 TTL 过期
+                  </span>
+                </div>
+              </div>
+            </template>
+          </el-card>
+        </el-tab-pane>
+      </el-tabs>
     </template>
 
     <EntryDetailDrawer
@@ -625,5 +800,122 @@ async function purgeUser(): Promise<void> {
   border-radius: 6px;
   font-family: inherit;
   line-height: 1.6;
+}
+
+.detail-tabs {
+  margin-top: 4px;
+}
+
+.detail-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.status-text {
+  font-weight: 600;
+}
+
+.status-text.is-pending {
+  color: var(--el-color-warning);
+}
+
+.status-text.is-orphan {
+  color: var(--el-color-primary);
+}
+
+.status-text.is-active {
+  color: var(--el-color-success);
+}
+
+.status-text.is-degraded {
+  color: var(--el-color-danger);
+}
+
+.status-text.is-archived,
+.status-text.is-unknown {
+  color: var(--app-muted);
+}
+
+.clarification-tip {
+  margin: 0 0 12px;
+  color: var(--app-muted);
+  font-size: 13px;
+}
+
+.clarification-card {
+  padding: 14px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.clarification-card + .clarification-card {
+  margin-top: 10px;
+}
+
+.clarification-card.is-actionable {
+  cursor: pointer;
+}
+
+.clarification-card.is-actionable:hover {
+  border-color: var(--el-color-primary-light-5);
+  box-shadow: 0 1px 8px rgba(79, 70, 229, 0.12);
+}
+
+.clarification-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.clarification-question {
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.clarification-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.clarification-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.clarification-target :deep(.el-button) {
+  max-width: 320px;
+}
+
+.clarification-target :deep(.el-button > span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clarification-target-note {
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
+.clarification-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.clarification-ids {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

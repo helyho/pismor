@@ -20,6 +20,7 @@ import { formatDateTime } from '@/utils/format'
 type AnyRecord = Record<string, any>
 
 const activeTab = ref<'settings' | 'taxonomy' | 'history'>('settings')
+const activeSection = ref('llm')
 const settingsDoc = ref<ConfigDoc | null>(null)
 const taxonomyDoc = ref<ConfigDoc | null>(null)
 const settingsDraft = ref<AnyRecord>({})
@@ -397,89 +398,90 @@ onMounted(refreshAll)
         </div>
 
         <template v-if="settingsMode === 'form'">
-          <el-card shadow="never" class="config-card">
-            <template #header>
-              <div class="config-card__head">
-                <strong>基础路径</strong>
-                <span class="section-name">paths</span>
-              </div>
-            </template>
-            <ConfigField label="db_path" :hint="hint('db_path')" readonly>
-              <span class="config-value">{{ settingsDraft.db_path }}</span>
-            </ConfigField>
-            <ConfigField label="taxonomy_path" :hint="hint('taxonomy_path')" readonly>
-              <span class="config-value">{{ settingsDraft.taxonomy_path }}</span>
-            </ConfigField>
-          </el-card>
+          <el-tabs v-model="activeSection" class="section-tabs">
+            <el-tab-pane name="paths">
+              <template #label>
+                <span class="section-tab-label">
+                  基础路径
+                  <span class="section-name">paths</span>
+                </span>
+              </template>
+              <el-card shadow="never" class="config-card">
+                <ConfigField label="db_path" :hint="hint('db_path')" readonly>
+                  <span class="config-value">{{ settingsDraft.db_path }}</span>
+                </ConfigField>
+                <ConfigField label="taxonomy_path" :hint="hint('taxonomy_path')" readonly>
+                  <span class="config-value">{{ settingsDraft.taxonomy_path }}</span>
+                </ConfigField>
+              </el-card>
+            </el-tab-pane>
 
-          <el-card
-            v-for="section in sections"
-            :key="section"
-            shadow="never"
-            class="config-card"
-          >
-            <template #header>
-              <div class="config-card__head">
-                <strong>{{ sectionLabels[section] ?? section }}</strong>
-                <span class="section-name">{{ section }}</span>
-              </div>
-            </template>
-            <ConfigField
-              v-for="key in Object.keys(sectionData(section))"
-              :key="`${section}.${key}`"
-              :label="key"
-              :hint="hint(`${section}.${key}`)"
-              :readonly="isReadonly(`${section}.${key}`)"
-              :wide="isWideField(fieldValue(section, key))"
-            >
-              <span
-                v-if="isReadonly(`${section}.${key}`)"
-                class="config-value"
-                :class="{ 'config-value--tags': Array.isArray(fieldValue(section, key)) }"
-              >
-                <template v-if="Array.isArray(fieldValue(section, key))">
-                  <el-tag
-                    v-for="item in fieldValue(section, key)"
-                    :key="item"
-                    size="small"
-                    type="info"
-                    disable-transitions
+            <el-tab-pane v-for="section in sections" :key="section" :name="section">
+              <template #label>
+                <span class="section-tab-label">
+                  {{ sectionLabels[section] ?? section }}
+                  <span class="section-name">{{ section }}</span>
+                </span>
+              </template>
+              <el-card shadow="never" class="config-card">
+                <ConfigField
+                  v-for="key in Object.keys(sectionData(section))"
+                  :key="`${section}.${key}`"
+                  :label="key"
+                  :hint="hint(`${section}.${key}`)"
+                  :readonly="isReadonly(`${section}.${key}`)"
+                  :wide="isWideField(fieldValue(section, key))"
+                >
+                  <span
+                    v-if="isReadonly(`${section}.${key}`)"
+                    class="config-value"
+                    :class="{ 'config-value--tags': Array.isArray(fieldValue(section, key)) }"
                   >
-                    {{ item }}
-                  </el-tag>
-                </template>
-                <template v-else>{{ fieldValue(section, key) }}</template>
-              </span>
-              <el-switch
-                v-else-if="typeof fieldValue(section, key) === 'boolean'"
-                :model-value="fieldValue(section, key)"
-                @update:model-value="(value) => setField(section, key, value)"
-              />
-              <el-input-number
-                v-else-if="typeof fieldValue(section, key) === 'number'"
-                :model-value="fieldValue(section, key)"
-                :step="Number.isInteger(fieldValue(section, key)) ? 1 : 0.01"
-                controls-position="right"
-                @update:model-value="(value) => setField(section, key, value)"
-              />
-              <KeywordListEditor
-                v-else-if="Array.isArray(fieldValue(section, key))"
-                :model-value="fieldValue(section, key)"
-                @update:model-value="(items) => setField(section, key, items)"
-              />
-              <JsonObjectEditor
-                v-else-if="isJsonObject(fieldValue(section, key))"
-                :model-value="fieldValue(section, key)"
-                @update:model-value="(value) => setField(section, key, value)"
-                @validity="(ok) => setObjectValidity(section, key, ok)"
-              />
-              <el-input
-                v-else
-                :model-value="fieldValue(section, key) ?? ''"
-                @update:model-value="(value) => setField(section, key, value)"
-              />
-            </ConfigField>
-          </el-card>
+                    <template v-if="Array.isArray(fieldValue(section, key))">
+                      <el-tag
+                        v-for="item in fieldValue(section, key)"
+                        :key="item"
+                        size="small"
+                        type="info"
+                        disable-transitions
+                      >
+                        {{ item }}
+                      </el-tag>
+                    </template>
+                    <template v-else>{{ fieldValue(section, key) }}</template>
+                  </span>
+                  <el-switch
+                    v-else-if="typeof fieldValue(section, key) === 'boolean'"
+                    :model-value="fieldValue(section, key)"
+                    @update:model-value="(value) => setField(section, key, value)"
+                  />
+                  <el-input-number
+                    v-else-if="typeof fieldValue(section, key) === 'number'"
+                    :model-value="fieldValue(section, key)"
+                    :step="Number.isInteger(fieldValue(section, key)) ? 1 : 0.01"
+                    controls-position="right"
+                    @update:model-value="(value) => setField(section, key, value)"
+                  />
+                  <KeywordListEditor
+                    v-else-if="Array.isArray(fieldValue(section, key))"
+                    :model-value="fieldValue(section, key)"
+                    @update:model-value="(items) => setField(section, key, items)"
+                  />
+                  <JsonObjectEditor
+                    v-else-if="isJsonObject(fieldValue(section, key))"
+                    :model-value="fieldValue(section, key)"
+                    @update:model-value="(value) => setField(section, key, value)"
+                    @validity="(ok) => setObjectValidity(section, key, ok)"
+                  />
+                  <el-input
+                    v-else
+                    :model-value="fieldValue(section, key) ?? ''"
+                    @update:model-value="(value) => setField(section, key, value)"
+                  />
+                </ConfigField>
+              </el-card>
+            </el-tab-pane>
+          </el-tabs>
         </template>
 
         <el-input
@@ -720,6 +722,17 @@ onMounted(refreshAll)
 .config-actions {
   display: flex;
   gap: 8px;
+}
+.section-tabs {
+  margin-bottom: 4px;
+}
+.section-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.section-tab-label .section-name {
+  margin-left: 0;
 }
 .config-card {
   margin-bottom: 14px;

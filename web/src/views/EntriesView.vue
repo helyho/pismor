@@ -73,8 +73,20 @@ const statusLabels: Record<string, string> = {
   archived: '归档',
 }
 
+const statusClasses: Record<string, string> = {
+  pending_review: 'is-pending',
+  orphan_topic: 'is-orphan',
+  active: 'is-active',
+  degraded: 'is-degraded',
+  archived: 'is-archived',
+}
+
 function statusLabel(value: string): string {
   return statusLabels[value] ?? value
+}
+
+function statusClass(value: string): string {
+  return statusClasses[value] ?? 'is-unknown'
 }
 
 function search(): void {
@@ -348,7 +360,11 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column prop="summary" label="摘要" min-width="260" show-overflow-tooltip />
         <el-table-column label="状态" width="90">
-          <template #default="{ row }">{{ statusLabel(row.status) }}</template>
+          <template #default="{ row }">
+            <span class="status-text" :class="statusClass(row.status)">
+              {{ statusLabel(row.status) }}
+            </span>
+          </template>
         </el-table-column>
         <el-table-column label="置信" width="80" align="right">
           <template #default="{ row }">{{ row.confidence.toFixed(2) }}</template>
@@ -440,5 +456,30 @@ onBeforeUnmount(() => {
 
 :deep(.el-table .created-row-highlight td.el-table__cell) {
   background: var(--el-color-primary-light-9);
+}
+
+.status-text {
+  font-weight: 600;
+}
+
+.status-text.is-pending {
+  color: var(--el-color-warning);
+}
+
+.status-text.is-orphan {
+  color: var(--el-color-primary);
+}
+
+.status-text.is-active {
+  color: var(--el-color-success);
+}
+
+.status-text.is-degraded {
+  color: var(--el-color-danger);
+}
+
+.status-text.is-archived,
+.status-text.is-unknown {
+  color: var(--app-muted);
 }
 </style>

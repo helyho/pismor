@@ -32,6 +32,7 @@ def queue(
     dimension: str | None = None,
     user_source: str | None = None,
     user_id: str | None = None,
+    entry_id: str | None = None,
     q: str | None = None,
     order: Literal["oldest", "newest"] = "oldest",
     _principal=Depends(require("review.read")),
@@ -45,6 +46,7 @@ def queue(
             dimension=dimension,
             user_source=user_source,
             user_id=user_id,
+            entry_id=entry_id,
             q=q,
             order=order,
         )

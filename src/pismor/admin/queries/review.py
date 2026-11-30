@@ -14,6 +14,7 @@ def queue_where(
     dimension: str | None = None,
     user_source: str | None = None,
     user_id: str | None = None,
+    entry_id: str | None = None,
     q: str | None = None,
 ) -> tuple[str, tuple]:
     where = QUEUE_CONDITION
@@ -27,6 +28,9 @@ def queue_where(
     if user_id:
         where += " AND user_id=?"
         params.append(user_id)
+    if entry_id:
+        where += " AND id=?"
+        params.append(entry_id)
     if q:
         like = like_pattern(q)
         where += f" AND ({like_any('summary', 'body', 'topic', 'user_id')})"
@@ -42,11 +46,16 @@ def list_queue(
     dimension: str | None = None,
     user_source: str | None = None,
     user_id: str | None = None,
+    entry_id: str | None = None,
     q: str | None = None,
     order: str = "oldest",
 ) -> dict:
     where, params = queue_where(
-        dimension=dimension, user_source=user_source, user_id=user_id, q=q
+        dimension=dimension,
+        user_source=user_source,
+        user_id=user_id,
+        entry_id=entry_id,
+        q=q,
     )
     total = conn.execute(
         f"SELECT COUNT(*) FROM entries WHERE {where}", params

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message/style/css'
@@ -23,6 +23,7 @@ import { formatDateTime } from '@/utils/format'
 
 const queryClient = useQueryClient()
 const router = useRouter()
+const route = useRoute()
 
 const page = ref(1)
 const pageSize = ref(50)
@@ -39,6 +40,40 @@ const targetTopic = ref('')
 const fixVisible = ref(false)
 const fixSummary = ref('')
 const fixBody = ref('')
+const locatingEntryId = ref('')
+
+// 从用户详情页「待确认问题」跳转进来：套用来源/用户筛选并锁定目标记录。
+function applyRouteTarget(): void {
+  const query = route.query
+  if (typeof query.user_source === 'string') source.value = query.user_source
+  if (typeof query.user_id === 'string') userId.value = query.user_id
+  locatingEntryId.value = typeof query.entry_id === 'string' ? query.entry_id : ''
+  page.value = 1
+}
+
+applyRouteTarget()
+
+watch(
+  () => route.query,
+  () => applyRouteTarget(),
+)
+
+function clearTargetQuery(): void {
+  locatingEntryId.value = ''
+  page.value = 1
+  if (Object.keys(route.query).length) {
+    void router.replace({ name: 'review', query: {} })
+  }
+}
+
+// 退出定位：保留来源/用户筛选，只放开 entry_id。
+function showUserQueue(): void {
+  locatingEntryId.value = ''
+  page.value = 1
+  const query = { ...route.query }
+  delete query.entry_id
+  void router.replace({ name: 'review', query })
+}
 
 const queueQuery = useQuery<ReviewQueue>({
   queryKey: computed(() => [
@@ -48,6 +83,7 @@ const queueQuery = useQuery<ReviewQueue>({
     dimension.value,
     source.value,
     userId.value,
+    locatingEntryId.value,
     q.value,
     order.value,
   ]),
@@ -60,6 +96,7 @@ const queueQuery = useQuery<ReviewQueue>({
     if (dimension.value) params.set('dimension', dimension.value)
     if (source.value) params.set('user_source', source.value)
     if (userId.value) params.set('user_id', userId.value)
+    if (locatingEntryId.value) params.set('entry_id', locatingEntryId.value)
     if (q.value) params.set('q', q.value)
     return api<ReviewQueue>(`/review/queue?${params.toString()}`)
   },
@@ -191,12 +228,14 @@ function openUser(): void {
   router.push({
     name: 'user-detail',
     params: { source: entry.user_source, user: entry.user_id },
+    query: locatingEntryId.value ? { tab: 'clarifications' } : {},
   })
 }
 
 function search(): void {
   q.value = qInput.value.trim()
   page.value = 1
+  clearTargetQuery()
 }
 
 function resetFilters(): void {
@@ -207,6 +246,7 @@ function resetFilters(): void {
   q.value = ''
   order.value = 'oldest'
   page.value = 1
+  clearTargetQuery()
 }
 
 function onPageChange(value: number): void {
@@ -461,6 +501,17 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       </el-form>
     </el-card>
 
+    <el-alert
+      v-if="locatingEntryId"
+      class="locate-alert"
+      type="info"
+      show-icon
+      :closable="false"
+      title="已定位到指定待复核记录"
+    >
+      <el-button link type="primary" @click="showUserQueue">查看该用户全部待复核</el-button>
+    </el-alert>
+
     <div class="review-layout">
       <el-card shadow="never" class="queue-card">
         <div class="queue-head">
@@ -475,7 +526,22 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           :closable="false"
           :title="`加载队列失败：${String(queueError)}`"
         />
-        <el-empty v-else-if="!items.length" description="没有待处理记忆" />
+        <div v-else-if="!items.length" class="queue-empty">
+          <el-empty
+            :description="locatingEntryId
+              ? '该记录已不在复核队列（可能已处理）'
+              : '没有待处理记忆'"
+          />
+          <el-button
+            v-if="locatingEntryId"
+            type="primary"
+            plain
+            size="small"
+            @click="showUserQueue"
+          >
+            查看该用户全部待复核
+          </el-button>
+        </div>
         <div v-else class="queue-list">
           <div
             v-for="item in items"
@@ -700,8 +766,19 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   gap: 12px;
 }
 
+.locate-alert {
+  margin-bottom: 16px;
+}
+
 .filter-card {
   margin-bottom: 16px;
+}
+
+.queue-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }
 
 .filter-form :deep(.el-form-item) {

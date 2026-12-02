@@ -40,6 +40,7 @@ export interface ReviewQueueItem {
   variant: string
   entry_version: string
   note: string | null
+  audit_note: string | null
   review_reason: string | null
   review_reason_code: string | null
 }
@@ -142,7 +143,7 @@ export interface ReviewDetail {
   allowed_topics: string[]
 }
 
-export type ReviewDecision = 'confirm' | 'remove' | 'fix'
+export type ReviewDecision = 'confirm' | 'remove' | 'fix' | 'dismiss'
 
 export interface ReviewDecisionPayload {
   user_source: string

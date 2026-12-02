@@ -1,6 +1,7 @@
 """跨用户条目检索与编辑。"""
 import hashlib
 import logging
+import sqlite3
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -202,6 +203,12 @@ def edit_entry(
                     max_body_chars=settings.pipeline.max_body_chars,
                     llm=llm,
                 )
+        except sqlite3.IntegrityError as exc:
+            # 兜底：状态/变体组合被 entries 约束触发器拒绝时返回可读 422，避免 500。
+            raise HTTPException(status_code=422, detail={
+                "errors": [f"条目状态组合不合法：{exc}"],
+                "codes": ["invalid_state_combination"],
+            }) from None
         except LlmUnavailable:
             return JSONResponse(status_code=503, content={
                 "ok": False,

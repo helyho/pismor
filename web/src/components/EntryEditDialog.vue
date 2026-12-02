@@ -70,14 +70,6 @@ const statusLabels: Record<string, string> = {
   archived: '归档',
 }
 
-const statusOptions: EntryStatus[] = [
-  'pending_review',
-  'orphan_topic',
-  'active',
-  'degraded',
-  'archived',
-]
-
 function emptyForm(): EntryEditPayload {
   return {
     user_source: '',
@@ -95,6 +87,12 @@ function emptyForm(): EntryEditPayload {
 }
 
 const form = ref<EntryEditPayload>(emptyForm())
+
+const statusOptions = computed<EntryStatus[]>(() => {
+  const base: EntryStatus[] = ['pending_review', 'active', 'degraded', 'archived']
+  // 观察区只能由管线或复核进入；编辑仅在条目已是观察区时保留该选项。
+  return form.value.status === 'orphan_topic' ? ['orphan_topic', ...base] : base
+})
 
 function statusLabel(value: string): string {
   return statusLabels[value] ?? value

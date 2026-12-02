@@ -475,6 +475,22 @@ def test_review_expired(conn, seeded_old_pending_review, seeded_fresh_pending_re
                         ).fetchone()["c"] == 1
 
 
+def test_review_expired_snapshot_counts_from_updated_at(conn, taxonomy):
+    """快照的 14 天从转档（updated_at）起算：旧候选刚转 snapshot 不应被立即清掉。"""
+    entry_id = _entry(conn, dim="preference", topic="snap", status="pending_review",
+                      created="2026-12-04T09:00:00+08:00",
+                      updated="2026-12-17T09:00:00+08:00")
+    conn.execute("UPDATE entries SET variant='snapshot', variant_seq=1 WHERE id=?",
+                 (entry_id,))
+    conn.commit()
+
+    stats = run_daily(conn, taxonomy, FakeLLM([]), True, now=NOW)
+
+    assert stats["dropped_review"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM entries WHERE id=?",
+                        (entry_id,)).fetchone()["c"] == 1
+
+
 def test_orphan_drop_cleans_related_rows(conn, taxonomy):
     """废弃观察行必须整条清理：证据、历史、待澄清、其他行的互标/后继引用都不能悬空。"""
     orphan_id = _entry(conn, uid="u1", topic="orphan0", topic_new="回复要简短",

@@ -17,6 +17,8 @@ MANUAL = "manual"
 UNKNOWN = "unknown"
 
 AUDIT_PREFIX = "audit:"
+# 观察区审计待办：review_history(actor='audit', decision='audit_pending') 的 note。
+AUDIT_PENDING_PREFIX = "audit_pending:"
 
 AUDIT_RULE_LABELS = {
     "conflict_with_json": "冲突标记不是合法 JSON 数组",
@@ -26,6 +28,20 @@ AUDIT_RULE_LABELS = {
     "unique_key": "同键重复",
     "status_consistency": "状态与变体不一致",
     "instruction_pattern": "正文包含指令模式",
+}
+
+# 日批 _queue_audit 写入的 note 前缀 → 中文说明；冒号后的 detail 原样附在括号里。
+AUDIT_PENDING_LABELS = {
+    "taboo_orphan": "taboo 词表外候选，禁止自动建桶",
+    "taboo_orphan_expired": "taboo 观察区超期，保留待人工",
+    "merge_key_conflict": "晋级目标键已被占用",
+    "illegal_transition": "观察区行非法迁移",
+    "invalid_decision": "归并判定不合法",
+    "disabled_topic": "目标主题已停用",
+    "merge_target_not_in_taxonomy": "归并目标不在词表",
+    "sensitive_topic": "目标主题敏感",
+    "taboo_new_topic_queued": "新主题声称 taboo，禁止运行期扩充",
+    "new_topic_queued": "新主题未开启自动激活",
 }
 
 
@@ -56,6 +72,21 @@ def build(code: str, **ctx) -> tuple[str, str]:
     if code == MANUAL:
         return code, "人工转入待复核"
     return code, "历史记录未保留入队原因（可能为人工转入）"
+
+
+def build_audit_pending(note: str | None) -> tuple[str, str]:
+    """把 audit_pending 的 note 映射成复核队列原因。
+
+    note 形如 ``taboo_orphan: <topic_new>``、``merge_key_conflict: <dim>_<topic>``；
+    前缀做稳定 code，冒号后的 detail 附在文案里。
+    """
+    reason, _, detail = (note or "").partition(":")
+    reason = reason.strip()
+    code = AUDIT_PENDING_PREFIX + reason
+    label = AUDIT_PENDING_LABELS.get(reason, reason or "审计待办")
+    detail = detail.strip()
+    text = f"审计待办：{label}" + (f"（{detail}）" if detail else "")
+    return code, text
 
 
 def _get(row, key, default=None):

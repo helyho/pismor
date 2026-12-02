@@ -26,6 +26,9 @@ def should_extract(event, *args, **kwargs):
 
 REPO = Path(__file__).resolve().parent.parent
 NOW = "2026-11-24T10:00:00+08:00"
+# 测试固定 NOW，但 clarifier.match_incoming 用真实系统时钟做 TTL 过滤；
+# 显式给足 TTL，避免用例随实际日期推移被当成过期而静默失效。
+PENDING_TTL_DAYS = 3650
 
 CONV_EVENT = {
     "source": "webchat", "user_ref": "u1", "event_id": "evt_1", "event_type": "conversation",
@@ -222,8 +225,8 @@ def test_conversation_clarification_flow(client, conn, fake_llm):
     _seed_entry(conn, "preference", "style", "active", "偏好正式", "正式", 0.9)
     conn.execute(
         "INSERT INTO pending_clarifications (user_source, user_id, conflicting_ids, question,"
-        " issued_at) VALUES ('webchat','u1',?, '以哪种为准？', ?)",
-        (json.dumps(["preference_style"]), NOW))
+        " issued_at, ttl_days) VALUES ('webchat','u1',?, '以哪种为准？', ?, ?)",
+        (json.dumps(["preference_style"]), NOW, PENDING_TTL_DAYS))
     conn.commit()
     fake_llm.by_name["clarification_answer_check"] = [{"is_answer": True}]
     fake_llm.by_name["clarify_candidates"] = [{"candidates": [{
@@ -245,7 +248,7 @@ def test_text_event_skips_clarification(client, conn, fake_llm):
     # text 事件不参与澄清关联（裁决）：pending 保留、不调判定 LLM
     conn.execute(
         "INSERT INTO pending_clarifications (user_source, user_id, conflicting_ids, question,"
-        " issued_at) VALUES ('docs','u1','[\"x\"]','q', ?)", (NOW,))
+        " issued_at, ttl_days) VALUES ('docs','u1','[\"x\"]','q', ?, ?)", (NOW, PENDING_TTL_DAYS))
     conn.commit()
     client.post("/events", json=TEXT_EVENT)
     assert conn.execute("SELECT COUNT(*) FROM pending_clarifications").fetchone()[0] == 1
@@ -375,8 +378,8 @@ def _seed_conflict_pair(conn):
         (plus_id, NOW, NOW, NOW, json.dumps([main_id])))
     conn.execute(
         "INSERT INTO pending_clarifications (user_source, user_id, conflicting_ids, question,"
-        " issued_at) VALUES ('webchat','u1',?, '以哪种为准？',?)",
-        (json.dumps([main_id, plus_id]), NOW))
+        " issued_at, ttl_days) VALUES ('webchat','u1',?, '以哪种为准？',?,?)",
+        (json.dumps([main_id, plus_id]), NOW, PENDING_TTL_DAYS))
     conn.commit()
 
 
@@ -559,6 +562,11 @@ def test_decision_remove_deletes_entry_and_sources(client, conn):
     assert ids == {"preference_lang"}  # 只删被判定条目
     assert conn.execute("SELECT COUNT(*) c FROM sources WHERE entry_id='preference_style'"
                         ).fetchone()["c"] == 0
+    # 删除权会清 review_history；操作审计单独写 admin_audit，保证公开 API 删除可追溯
+    assert conn.execute(
+        "SELECT COUNT(*) c FROM admin_audit"
+        " WHERE action='review.decision.remove.public'"
+    ).fetchone()["c"] == 1
 
 
 def test_decision_remove_clears_vectors(client, conn):
@@ -648,7 +656,8 @@ def test_clarification_without_candidates_keeps_pending(client, conn, fake_llm):
     _seed_entry(conn, "preference", "style", "active", "正式", "正式", 0.9)
     conn.execute(
         "INSERT INTO pending_clarifications (user_source,user_id,conflicting_ids,question,"
-        " issued_at) VALUES ('webchat','u1','[\"preference_style\"]','q',?)", (NOW,))
+        " issued_at, ttl_days) VALUES ('webchat','u1','[\"preference_style\"]','q',?,?)",
+           (NOW, PENDING_TTL_DAYS))
     conn.commit()
     fake_llm.by_name["clarification_answer_check"] = [{"is_answer": True}]
     fake_llm.by_name["clarify_candidates"] = [{"candidates": []}]

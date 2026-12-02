@@ -218,18 +218,38 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
         topic: str | None = None  # confirm 时归一目标 topic（必须在维度白名单内）
 
     @app.post("/review/{user_source}/{user_id}/{entry_id}/decision")
-    def review_decision(user_source: str, user_id: str, entry_id: str, payload: DecisionIn):
+    def review_decision(user_source: str, user_id: str, entry_id: str,
+                        payload: DecisionIn, request: Request):
         s = settings_store.current()
         with closing(get_conn(s.db_path)) as conn:
             if is_tombstoned(conn, user_source, user_id):
                 return JSONResponse({"detail": "memory deleted"}, status_code=410)
+            target = conn.execute(
+                "SELECT dimension, topic FROM entries"
+                " WHERE user_source=? AND user_id=? AND id=?",
+                (user_source, user_id, entry_id),
+            ).fetchone()
             request_ctx = DecisionRequest(
                 user_source=user_source, user_id=user_id, entry_id=entry_id,
                 **payload.model_dump())
             runtime = ReviewRuntime.from_settings(
                 s, taxonomy=taxonomy_store.current(), embedder=embedder,
                 taxonomy_store=taxonomy_store)
-            return execute_decision(conn, request_ctx, runtime)
+            result = execute_decision(conn, request_ctx, runtime)
+        if (payload.decision == "remove" and not result.get("noop")
+                and target is not None):
+            # 删除权要求清掉条目内容与 review_history；操作审计单独写 admin_audit。
+            from pismor.admin.audit import record_actor_audit_safe
+            from pismor.core.keys import display_key
+            record_actor_audit_safe(
+                s.db_path,
+                request.headers.get("x-requested-by", "api"),
+                "review.decision.remove.public",
+                display_key(target["dimension"], target["topic"]),
+                {"user_source": user_source, "user_id": user_id,
+                 "entry_id": entry_id},
+            )
+        return result
 
     @app.delete("/memory/{source}/{native_id}")
     def delete_memory(source: str, native_id: str, request: Request):

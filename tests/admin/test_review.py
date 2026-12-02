@@ -590,3 +590,141 @@ def test_detail_hides_reason_after_confirm(tmp_path):
         "user_source": "webchat", "user_id": "u1", "entry_id": eid})
     assert res.status_code == 200
     assert res.json()["entry"]["review_reason"] is None
+
+
+# ---------------------------------------------------------------------------
+# 复核队列的 audit_pending 分支（观察区审计待办）
+# ---------------------------------------------------------------------------
+
+def _add_audit_pending(conn, entry_id, note, *, ts=VERSION, version=VERSION):
+    conn.execute(
+        "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,ts,note,entry_version)"
+        " VALUES (?,?,?,'audit_pending','audit',?,?,?)",
+        (entry_id, "webchat", "u1", ts, note, version))
+    conn.commit()
+
+
+def _insert_orphan(conn, *, topic="newtopic", note="taboo_orphan: taboo/newtopic",
+                   updated_at=VERSION):
+    entry_id = _insert_entry(
+        conn, dimension="orphan", topic=topic, status="orphan_topic",
+        summary="orphan summary", body="orphan body", updated_at=updated_at)
+    conn.execute("UPDATE entries SET topic_new=? WHERE id=?",
+                 (f"orphan/{topic}", entry_id))
+    conn.commit()
+    _add_audit_pending(conn, entry_id, note, version=updated_at)
+    return entry_id
+
+
+def test_queue_includes_orphan_audit_pending(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_orphan(conn)
+    res = client.get("/admin/api/review/queue")
+    assert res.status_code == 200
+    items = res.json()["items"]
+    assert [i["entry_id"] for i in items] == [eid]
+    assert items[0]["review_reason_code"] == "audit_pending:taboo_orphan"
+    assert "taboo 词表外候选" in items[0]["review_reason"]
+    assert items[0]["audit_note"] == "taboo_orphan: taboo/newtopic"
+
+
+def test_queue_uses_latest_audit_pending(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_orphan(conn)
+        _add_audit_pending(conn, eid, "new_topic_queued: preference/x",
+                           ts="2026-01-02T00:00:00+00:00")
+    items = client.get("/admin/api/review/queue").json()["items"]
+    assert len(items) == 1
+    assert items[0]["review_reason_code"] == "audit_pending:new_topic_queued"
+
+
+def test_dismiss_orphan_audit_pending(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_orphan(conn)
+    res = client.post("/admin/api/review/decision", json={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid,
+        "decision": "dismiss", "entry_version": VERSION})
+    assert res.status_code == 200
+    assert res.json()["noop"] is False
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT status FROM entries WHERE id=?", (eid,)).fetchone()
+        hist = conn.execute(
+            "SELECT decision FROM review_history WHERE entry_id=?"
+            " ORDER BY rowid DESC LIMIT 1", (eid,)).fetchone()
+    assert row["status"] == "orphan_topic"
+    assert hist["decision"] == "audit_dismissed"
+    assert client.get("/admin/api/review/queue").json()["items"] == []
+
+
+def test_confirm_orphan_audit_pending_keeps_status(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_orphan(conn)
+    res = client.post("/admin/api/review/decision", json={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid,
+        "decision": "confirm", "entry_version": VERSION})
+    assert res.status_code == 200
+    assert res.json()["noop"] is False
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT status FROM entries WHERE id=?", (eid,)).fetchone()
+    assert row["status"] == "orphan_topic"
+    assert client.get("/admin/api/review/queue").json()["items"] == []
+
+
+def test_fix_does_not_resolve_audit_pending(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_orphan(conn)
+    res = client.post("/admin/api/review/decision", json={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid,
+        "decision": "fix", "entry_version": VERSION, "summary": "fixed"})
+    assert res.status_code == 200
+    assert res.json()["noop"] is False
+    items = client.get("/admin/api/review/queue").json()["items"]
+    assert [i["entry_id"] for i in items] == [eid]
+
+
+def test_remove_orphan_audit_pending(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_orphan(conn)
+    res = client.post("/admin/api/review/decision", json={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid,
+        "decision": "remove", "entry_version": VERSION})
+    assert res.status_code == 200
+    assert res.json()["noop"] is False
+    assert client.get("/admin/api/review/queue").json()["items"] == []
+    with closing(get_conn(db_path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 0
+
+
+def test_dismiss_rejects_non_orphan(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="plain")
+    res = client.post("/admin/api/review/decision", json={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid,
+        "decision": "dismiss", "entry_version": VERSION})
+    assert res.status_code == 200
+    assert res.json()["noop"] is True
+
+
+def test_orphan_audit_pending_survives_version_bump(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_orphan(conn)
+        conn.execute("UPDATE entries SET updated_at=? WHERE id=?",
+                     ("2026-02-01T00:00:00+00:00", eid))
+        conn.commit()
+    items = client.get("/admin/api/review/queue").json()["items"]
+    assert [i["entry_id"] for i in items] == [eid]
+
+
+def test_public_review_queue_excludes_orphan_audit_pending(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert_orphan(conn)
+    assert client.get("/review/queue").json()["items"] == []

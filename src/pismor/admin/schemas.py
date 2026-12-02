@@ -47,6 +47,7 @@ class ReviewQueueItem(BaseModel):
     status: str
     entry_version: str
     note: str | None = None
+    audit_note: str | None = None
     review_reason: str | None = None
     review_reason_code: str | None = None
 
@@ -153,7 +154,7 @@ class ReviewDecisionIn(BaseModel):
     user_source: str
     user_id: str
     entry_id: str
-    decision: Literal["confirm", "remove", "fix"]
+    decision: Literal["confirm", "remove", "fix", "dismiss"]
     entry_version: str
     note: str | None = None
     body: str | None = None

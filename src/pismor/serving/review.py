@@ -49,12 +49,21 @@ def apply_review_decision(
     row = conn.execute(
         "SELECT * FROM entries WHERE user_source=? AND user_id=? AND id=?"
         " AND updated_at=? AND variant<>'trace'"
-        " AND status IN ('pending_review','active','degraded')",
+        " AND status IN ('pending_review','orphan_topic','active','degraded')",
         (user_source, user_id, entry_id, entry_version)).fetchone()
     if row is None:
         return {"noop": True}
 
     now = utcnow()
+    if decision == "dismiss":
+        # 只消解审计待办，不改条目状态；仅观察区行可用，避免普通复核项被跳过。
+        if row["status"] != "orphan_topic":
+            return {"noop": True}
+        conn.execute(
+            "INSERT INTO review_history (entry_id, user_source, user_id, decision,"
+            " actor, ts, note, entry_version) VALUES (?, ?, ?, 'audit_dismissed', ?, ?, ?, ?)",
+            (entry_id, user_source, user_id, actor, now, note, entry_version))
+        return {"noop": False, "updated": 1}
     if decision == "fix":
         # 修正只改内容，不改变状态、不清冲突、不做快照转正，也不自动确认保留。
         cur = conn.execute(
@@ -86,7 +95,7 @@ def apply_review_decision(
             entry_id=entry_id,
             cascade_conflicts=False,
             expected_version=entry_version,
-            require_statuses=("pending_review", "active", "degraded"),
+            require_statuses=("pending_review", "orphan_topic", "active", "degraded"),
             forbid_variants=("trace",),
             taboo_merge_threshold=taboo_merge_threshold,
         )
@@ -94,8 +103,12 @@ def apply_review_decision(
             return {"noop": True}
         return {"noop": False, "updated": 1}
     else:
-        # orphan 候选 confirm → 观察区（spec §8.2 启用链入口），其余 → active
-        new_status = "orphan_topic" if row["dimension"] == "orphan" else "active"
+        # 观察区行 confirm 只确认保留（转正走条目编辑）；orphan 候选 confirm →
+        # 观察区（spec §8.2 启用链入口），其余 → active。
+        if row["status"] == "orphan_topic":
+            new_status = "orphan_topic"
+        else:
+            new_status = "orphan_topic" if row["dimension"] == "orphan" else "active"
         try:
             check_transition("manual", row["status"], new_status)
         except IllegalTransition:

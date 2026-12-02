@@ -7,8 +7,14 @@ from pismor.core import lifecycle as lc
 EXPECTED_AUTO = {
     ("active", "degraded"), ("active", "archived"),
     ("degraded", "active"), ("degraded", "archived"),
-    ("pending_review", "active"), ("pending_review", "deleted"),
-    ("orphan_topic", "active"), ("orphan_topic", "deleted"),
+    ("pending_review", "active"),
+    ("orphan_topic", "active"),
+}
+
+# 删除是物理 DELETE，不是 DB 状态；只描述允许删除的源状态。
+EXPECTED_DELETE_TARGETS = {
+    ("pending_review", "deleted"),
+    ("orphan_topic", "deleted"),
 }
 
 # 审计可把存量条目打回复核（spec §6 `[*] --> pending_review`）；管线不写这条边。
@@ -17,6 +23,13 @@ EXPECTED_AUDIT = EXPECTED_AUTO | {("active", "pending_review")}
 
 def test_auto_edges_match_spec_section_6():
     assert lc.AUTO_EDGES == frozenset(EXPECTED_AUTO)
+
+
+def test_delete_targets_are_labels_not_edges():
+    assert lc.DELETE_TARGETS == frozenset(EXPECTED_DELETE_TARGETS)
+    for frm, to in EXPECTED_DELETE_TARGETS:
+        with pytest.raises(lc.IllegalTransition):
+            lc.check_transition("auto", frm, to)
 
 
 def test_audit_edges_are_auto_plus_review_reopen():

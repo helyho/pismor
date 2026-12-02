@@ -251,7 +251,7 @@ POST /events
 | `orphan_topic` | `active` | 观察区晋级、复核 confirm |
 | `orphan_topic` | `deleted` | 观察区废弃（物理删除） |
 
-`INSERT` 可以选择任意初始状态；`NOOP` 本身不改变状态，因此不校验迁移；但 target 缺失或落在非 `active/degraded` 行时直接跳过（返回 `False`）。合法边集按调用路径拆分：`AUTO_EDGES`（写入/日批）、`AUDIT_EDGES`（= `AUTO_EDGES` + `active→pending_review`）、`MANUAL_EDGES`（人工裁决全集）。
+`INSERT` 可以选择任意初始状态；`NOOP` 本身不改变状态，因此不校验迁移；但 target 缺失或落在非 `active/degraded` 行时直接跳过（返回 `False`）。合法边集按调用路径拆分：`AUTO_EDGES`（写入/日批）、`AUDIT_EDGES`（= `AUTO_EDGES` + `active→pending_review`）、`MANUAL_EDGES`（人工裁决全集）。`deleted` 不是 DB 状态：两条 `→deleted` 只描述允许删除的源状态（`core.lifecycle.DELETE_TARGETS`），实际走物理 `DELETE`，不参与 `check_transition` 校验。
 
 ### 5.2 演进写法：原行覆盖 + 轨迹行
 
@@ -423,7 +423,7 @@ POST /events
 6. 自动新增主题会同时追加一条回归样例（quote 用该组首条正文），提交后写回 YAML 并保留注释；版本冲突重试一次。
 7. `new_topic` 新建桶时，再用一次 LLM 扩写 3–5 条中文同义说法，与本组裸说法一起写入同维度 `topic_aliases`（只增不改，跳过已存在/已停用项）；扩写失败只告警，不影响晋升；`aggregator.expand_topic_aliases=false` 可关闭。
 
-> “人工队列”目前是 `review_history(decision='audit_pending', actor='audit')` 审计记录，不会出现在普通复核队列里，需要管理端审计视图处理。
+> “人工队列”是 `review_history(decision='audit_pending', actor='audit')` 记录；管理端复核工作台已作为第三类队列展示（可忽略或移除），公开 `/review/queue` 不展示。转正仍走条目编辑。
 
 ---
 
@@ -434,21 +434,26 @@ POST /events
 ```
 status = 'pending_review'
 OR (variant='conflict' AND status IN ('active','degraded') AND conflict_with IS NOT NULL)
+OR (status='orphan_topic'
+    AND 最新 audit_pending 之后没有 confirm/remove/merge/rekey/audit_dismissed)
 ```
 
 排除 tombstone 用户。每项返回 `entry_version = updated_at`，供乐观锁使用。
+
+第三分支只作用于**管理端** `/admin/api/review/queue`，公开 `/review/queue` 不展示审计待办。队列按条目取最新一条 `audit_pending`，不按 `entry_version` 匹配：编辑正文不会消解待办，只有显式裁决才会。
 
 ### 9.2 决策
 
 | 决策 | 行为 |
 |---|---|
-| `confirm` | 转正 / 归一主题 / 合并 / 快照归档 / 复活冲突对方 |
-| `remove` | 物理删除条目、证据、向量 |
-| `fix` | 只改正文与摘要 |
+| `confirm` | 转正 / 归一主题 / 合并 / 快照归档 / 复活冲突对方；观察区行只确认保留 |
+| `remove` | 物理删除条目、证据、向量（观察区行也可移除） |
+| `fix` | 只改正文与摘要，不消解审计待办 |
+| `dismiss` | 仅观察区行：写 `review_history(decision='audit_dismissed')` 消解审计待办，不改状态 |
 
 `confirm` 细节：
 
-1. 目标状态：`orphan` 维度 → `orphan_topic`；其他 → `active`。
+1. 目标状态：已是 `orphan_topic` 的行保持原地（只确认保留）；`dimension='orphan'` 的待复核行 → `orphan_topic`；其他 → `active`。
 2. 若指定了新 topic：
    - topic 不在词表 → 返回 `invalid_topic`，不改数据；
    - 目标 topic 已有存活行 → `merge_entries` 合并过去，返回 `merged_into`；
@@ -520,7 +525,7 @@ AND julianday(updated_at) < julianday(now) - 180
 
 ### 10.4 复核过期
 
-`pending_review` 从 `created_at` 起算超过 14 天：走 `purge_entry` 物理删除条目，连带 sources、review_history、embeddings、pending_clarifications、其他行 `conflict_with` 与 `superseded_by` 引用；随后写 `review_history(decision='expired', actor='audit')`。
+`pending_review` 从 `created_at` 起算超过 14 天（`variant='snapshot'` 改用 `updated_at`，即从转档时刻起算）：走 `purge_entry` 物理删除条目，连带 sources、review_history、embeddings、pending_clarifications、其他行 `conflict_with` 与 `superseded_by` 引用；随后写 `review_history(decision='expired', actor='audit')`。
 
 ### 10.5 归并任务
 
@@ -583,7 +588,7 @@ AND julianday(updated_at) < julianday(now) - 180
 - 备份中的旧数据最多滞留 30 天（由保留份数控制）。
 - 条目级物理删除：管理端 `GET /admin/api/entries/delete-preview` 预览目标与同维度同主题的全部 conflict 副本，`DELETE /admin/api/entries` 执行；公开 `DELETE /memory/{source}/{native_id}/entries/{entry_id}` 默认同样级联，目标不存在返回 204。预览与执行在同一事务内（`BEGIN` 后重新预览），级联 id 集合与预览不一致时返回 409「条目已变化，请重新预览」。
 - 条目级删除不可恢复：清理 entries、sources、embeddings、review_history、pending_clarifications 引用、其他行 `conflict_with` 标记与 `superseded_by` 指针，并刷新 taboo 归并任务；操作写 `admin_audit`（公开 API 的 actor 取 `x-requested-by`）。
-- 复核台 `remove` 复用同一清理逻辑，但不级联 conflict，且保留 `updated_at` 乐观锁。
+- 复核台 `remove` 复用同一清理逻辑，但不级联 conflict，且保留 `updated_at` 乐观锁；`review_history` 会随条目删除，操作另写 `admin_audit`（公开 API 为 `review.decision.remove.public`）。
 
 ### 12.2 审计
 
@@ -613,6 +618,7 @@ AND julianday(updated_at) < julianday(now) - 180
 - 条目接口：`GET /admin/api/entries`（列表，另有 `/facets`、`/detail`）、`PATCH /admin/api/entries`（预检 `/validate-edit`）、`POST /admin/api/entries`（预检 `/validate-create`，词表 `GET /entries/topics`）、`GET /entries/delete-preview` + `DELETE /entries`（条目级删除）。
 - 操作日志：`GET /admin/api/system/audit`（`limit`/`offset`/`actor`/`action`/`target`/`since`/`until`，返回 `{items,total,limit,offset}`）、`GET /admin/api/system/audit/facets`；管理后台页面 `/admin/logs`。
 - 手工创建/编辑：`user_source`/`user_id`/`dimension`/`topic` 先做首尾空白归一，再查重与落库；topic 会按别名归一为词表 canonical 值；正文上限取 `max(200, pipeline.max_body_chars)`。
+- 观察区编辑：`dimension='orphan'` 的行只能在 `orphan_topic` 下原地改正文/摘要；转正需同时改成词表维度+主题并选 `active`。普通条目不能手工设成 `orphan_topic`（`orphan_topic_missing_topic_new`），`conflict` 副本不能转 `pending_review`（`conflict_to_pending_review`），两者返回 422。
 - priority 只影响召回排序；taboo 仍硬钉第一。
 
 ---
@@ -623,9 +629,9 @@ AND julianday(updated_at) < julianday(now) - 180
 
 1. **衰减窗口未按维度区分**：设计写 context 90 天、其他 180 天；实现是所有非 taboo 统一 90 天降级、180 天归档。
 2. **`fix` 不转正**：复核 `fix` 只改文字，不改变状态、不清冲突；需要转正必须用 `confirm`。
-3. **管理端编辑绕过状态机**：后台条目编辑只校验状态名、置信范围与主题冲突，不校验 `_LEGAL_TRANSITIONS`（manual 允许任意状态互转）；`degraded` 缺原因只是 warning。归档 `normal` 行会强制转 `trace`，`trace` 恢复前会查同键 `normal`；但 `snapshot`/`conflict` 的状态归一仍依赖代码分支，绕过管理端直接写库仍可能制造审计可发现的非法组合。
+3. **管理端编辑绕过状态机**：后台条目编辑只校验状态名、置信范围与主题冲突，不校验 `_LEGAL_TRANSITIONS`（manual 允许任意状态互转）；`degraded` 缺原因只是 warning。归档 `normal` 行会强制转 `trace`，`trace` 恢复前会查同键 `normal`；观察区与冲突副本的目标状态已加显式校验；绕过管理端直接写库仍可能制造审计可发现的非法组合。
 4. **quote 约束在应用层**：`sources.quote` 是 `NOT NULL`，但 `entries` 本身没有“必须有证据”的数据库约束；绕过写入器直接写库可产生无证据条目，只能靠审计事后发现。
-5. **观察区人工队列不是复核队列**：`audit_pending` 只是审计流水，普通 `/review/queue` 不展示；需要管理端审计视图消费。
+5. **观察区人工队列已进管理端复核队列**：`audit_pending` 仍是审计流水，管理端 `/admin/api/review/queue` 展示未消解的记录并支持忽略/移除；公开 `/review/queue` 不展示，转正仍走条目编辑。
 6. **归并阈值有两套口径**：装配看“本次可见 taboo 数”，日批看“全量 taboo 数”，同一用户可能先由其中一条触发。
 7. **taboo 也可能被预算挤掉**：taboo 排在最前，但仍是逐条计费；单条超长或多个 taboo 总量超过预算/60% 上限时，尾部 taboo 不会渲染。不是“无条件全量注入”。
 8. **`deleted` 只是迁移标签**：DB 不存该状态，删除即物理删除。

@@ -410,3 +410,86 @@ def test_padded_keys_locate_existing_entry(tmp_path):
     )
     assert res.status_code == 200, res.text
     assert res.json()["deleted"] == ["preference_style"]
+
+
+# ---- 观察区状态闭环：不进僵尸行，也能人工退出 ----
+
+def test_edit_rejects_orphan_topic_for_non_orphan(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn)  # active 行，topic_new 为空
+
+    res = _patch(client, _payload(status="orphan_topic"))
+
+    assert res.status_code == 422
+    assert "orphan_topic_missing_topic_new" in res.json()["detail"]["codes"]
+
+
+def test_edit_orphan_topic_allows_content_update(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn, entry_id="orphan_newtopic", dimension="orphan",
+                topic="newtopic", status="orphan_topic",
+                topic_new="orphan/newtopic")
+
+    res = _patch(client, _payload(
+        entry_id="orphan_newtopic", new_dimension="orphan", new_topic="newtopic",
+        status="orphan_topic", summary="updated summary", body="updated body"))
+
+    assert res.status_code == 200
+    assert res.json()["ok"] is True
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute("SELECT status, topic_new FROM entries WHERE id=?",
+                           ("orphan_newtopic",)).fetchone()
+    assert row["status"] == "orphan_topic"
+    assert row["topic_new"] == "orphan/newtopic"
+
+
+def test_edit_orphan_topic_rejects_topic_change(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn, entry_id="orphan_newtopic", dimension="orphan",
+                topic="newtopic", status="orphan_topic",
+                topic_new="orphan/newtopic")
+
+    res = _patch(client, _payload(
+        entry_id="orphan_newtopic", new_dimension="orphan", new_topic="other",
+        status="orphan_topic"))
+
+    assert res.status_code == 422
+    assert "orphan_topic_topic_change" in res.json()["detail"]["codes"]
+
+
+def test_edit_orphan_promotes_to_active(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn, entry_id="orphan_newtopic", dimension="orphan",
+                topic="newtopic", status="orphan_topic",
+                topic_new="orphan/newtopic")
+
+    res = _patch(client, _payload(
+        entry_id="orphan_newtopic", new_dimension="preference", new_topic="style",
+        status="active"))
+
+    assert res.status_code == 200
+    assert res.json()["ok"] is True
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute(
+            "SELECT dimension, topic, status, topic_new FROM entries WHERE id=?",
+            ("orphan_newtopic",)).fetchone()
+    assert (row["dimension"], row["topic"]) == ("preference", "style")
+    assert row["status"] == "active"
+    assert row["topic_new"] is None
+
+
+def test_edit_conflict_to_pending_review_returns_422(tmp_path):
+    client, db_path = _make(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        _insert(conn, entry_id="preference_style_conflict", variant="conflict",
+                variant_seq=1, status="active")
+
+    res = _patch(client, _payload(
+        entry_id="preference_style_conflict", status="pending_review"))
+
+    assert res.status_code == 422
+    assert "conflict_to_pending_review" in res.json()["detail"]["codes"]

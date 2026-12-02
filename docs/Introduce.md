@@ -98,7 +98,7 @@ curl -s http://127.0.0.1:8300/admin/api/review/queue
 |---|---|
 | `POST /events` | 上报 conversation/text 事件，校验去重后 202，管线后台执行 |
 | `GET /memory/{source}/{native_id}` | 装配记忆包，永不 5xx（降级链） |
-| `GET/POST /admin/api/review/*` | 复核队列与判定（confirm/remove/fix），仅管理后台提供，公开 API 不暴露 |
+| `GET/POST /admin/api/review/*` | 复核队列与判定（confirm/remove/fix/dismiss），含观察区审计待办；仅管理后台提供，公开 API 不暴露 |
 | `DELETE /memory/{source}/{native_id}` | 删除权：软删除，写 tombstone；记忆数据保留，可恢复 |
 | `DELETE /memory/{source}/{native_id}/entries/{entry_id}` | 条目级物理删除，默认级联同键 conflict 副本，不可恢复 |
 | `GET /healthz` | 存活 + SQLite 连通（库错误 → 503） |

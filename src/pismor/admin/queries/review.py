@@ -6,7 +6,69 @@ from pismor.admin.queries.common import like_any, like_pattern
 from pismor.core.lifecycle import alive_sql, queue_condition
 
 
-QUEUE_CONDITION = queue_condition("entries")
+BASE_QUEUE_CONDITION = queue_condition("entries")
+
+# 审计待办第三分支：orphan_topic 行上"最新一条 audit_pending，且其后没有消解记录"。
+# 不按 entry_version 匹配：编辑正文不应消解待办，旧版本记录由最新一条覆盖。
+AUDIT_QUEUE_CONDITION = """
+(entries.status='orphan_topic' AND EXISTS (
+  SELECT 1 FROM review_history h
+  WHERE h.entry_id=entries.id
+    AND h.user_source=entries.user_source
+    AND h.user_id=entries.user_id
+    AND h.actor='audit' AND h.decision='audit_pending'
+    AND h.rowid = (
+      SELECT MAX(h2.rowid) FROM review_history h2
+      WHERE h2.entry_id=h.entry_id AND h2.user_source=h.user_source
+        AND h2.user_id=h.user_id AND h2.actor='audit'
+        AND h2.decision='audit_pending'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM review_history r
+      WHERE r.entry_id=h.entry_id AND r.user_source=h.user_source
+        AND r.user_id=h.user_id AND r.rowid > h.rowid
+        AND r.decision IN ('confirm','remove','merge','rekey','audit_dismissed')
+    )
+))
+"""
+
+QUEUE_CONDITION = f"(({BASE_QUEUE_CONDITION}) OR ({AUDIT_QUEUE_CONDITION}))"
+
+# 队列行展示用：该条目最新一条 audit_pending 的 note（非 orphan 行通常为空）。
+_LATEST_AUDIT_NOTE_SQL = (
+    "(SELECT h.note FROM review_history h"
+    " WHERE h.entry_id=entries.id AND h.user_source=entries.user_source"
+    " AND h.user_id=entries.user_id AND h.actor='audit'"
+    " AND h.decision='audit_pending' ORDER BY h.rowid DESC LIMIT 1)"
+)
+
+_RESOLVED_DECISIONS = ("confirm", "remove", "merge", "rekey", "audit_dismissed")
+
+
+def _latest_audit_pending(conn, entry_id: str, user_source: str, user_id: str):
+    return conn.execute(
+        "SELECT note, rowid AS audit_rowid FROM review_history"
+        " WHERE entry_id=? AND user_source=? AND user_id=?"
+        " AND actor='audit' AND decision='audit_pending'"
+        " ORDER BY rowid DESC LIMIT 1",
+        (entry_id, user_source, user_id)).fetchone()
+
+
+def _audit_pending_active(conn, entry, entry_id: str,
+                          user_source: str, user_id: str) -> str | None:
+    """orphan 行是否有未消解的审计待办；返回最新 note，否则 None。"""
+    if entry["status"] != "orphan_topic":
+        return None
+    hit = _latest_audit_pending(conn, entry_id, user_source, user_id)
+    if hit is None:
+        return None
+    placeholders = ",".join("?" * len(_RESOLVED_DECISIONS))
+    resolved = conn.execute(
+        "SELECT 1 FROM review_history WHERE entry_id=? AND user_source=? AND user_id=?"
+        f" AND rowid>? AND decision IN ({placeholders}) LIMIT 1",
+        (entry_id, user_source, user_id, hit["audit_rowid"], *_RESOLVED_DECISIONS),
+    ).fetchone()
+    return None if resolved is not None else hit["note"]
 
 
 def queue_where(
@@ -17,7 +79,8 @@ def queue_where(
     entry_id: str | None = None,
     q: str | None = None,
 ) -> tuple[str, tuple]:
-    where = QUEUE_CONDITION
+    # QUEUE_CONDITION 内部是 OR，追加 AND 前必须整体加括号。
+    where = f"({QUEUE_CONDITION})"
     params: list[str] = []
     if dimension:
         where += " AND dimension=?"
@@ -67,7 +130,7 @@ def list_queue(
         "SELECT id AS entry_id, user_source, user_id, dimension, topic, summary,"
         " confidence, status, variant, updated_at AS entry_version,"
         " degraded_reason AS note, updated_at, review_reason, review_reason_code,"
-        " conflict_with"
+        f" conflict_with, {_LATEST_AUDIT_NOTE_SQL} AS audit_note"
         f" FROM entries WHERE {where}"
         f" ORDER BY updated_at {sort}, rowid {sort} LIMIT ? OFFSET ?",
         (*params, page_size, (page - 1) * page_size),
@@ -75,8 +138,12 @@ def list_queue(
     items = []
     for row in rows:
         item = dict(row)
-        code, text = review_reason.derive_reason(
-            conn, item, auto_min=auto_min, inferred_cap=inferred_cap)
+        audit_note = item.get("audit_note")
+        if audit_note and item["status"] == "orphan_topic":
+            code, text = review_reason.build_audit_pending(audit_note)
+        else:
+            code, text = review_reason.derive_reason(
+                conn, item, auto_min=auto_min, inferred_cap=inferred_cap)
         item["review_reason"] = text
         item["review_reason_code"] = code
         items.append(item)
@@ -126,14 +193,19 @@ def get_entry_detail(
     if row is None:
         return None
     entry = dict(row)
+    audit_note = _audit_pending_active(conn, entry, entry_id, user_source, user_id)
     in_queue = (
         entry["status"] == "pending_review"
         or (entry["variant"] == "conflict"
             and entry["status"] in ("active", "degraded")
-            and bool(entry["conflict_with"])))
+            and bool(entry["conflict_with"]))
+        or audit_note is not None)
     if in_queue:
-        code, text = review_reason.derive_reason(
-            conn, entry, auto_min=auto_min, inferred_cap=inferred_cap)
+        if audit_note is not None and entry["status"] == "orphan_topic":
+            code, text = review_reason.build_audit_pending(audit_note)
+        else:
+            code, text = review_reason.derive_reason(
+                conn, entry, auto_min=auto_min, inferred_cap=inferred_cap)
         entry["review_reason"] = text
         entry["review_reason_code"] = code
     else:

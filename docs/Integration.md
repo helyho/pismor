@@ -299,11 +299,11 @@ messages = [
 curl -s "http://127.0.0.1:8300/admin/api/review/queue?page=1&page_size=20"
 ```
 
-返回 `{"items": [...], "total": N, "page": 1, "page_size": 20}`，包含 `pending_review` 行与未消解的矛盾双存行。关键字段：
+返回 `{"items": [...], "total": N, "page": 1, "page_size": 20}`，包含 `pending_review` 行、未消解的矛盾双存行，以及带未消解 `audit_pending` 的 `orphan_topic` 行。关键字段：
 
 - `entry_id`：条目稳定行键（32 字符 hex，如 `9f1c2d3e4b5a6789012345678abcdef0`），不是 `dimension_topic` 拼接值；直接使用队列返回的值
 - `entry_version`：条目 `updated_at`，判定时的 CAS 版本
-- `status` / `confidence` / `summary` / `note`
+- `status` / `confidence` / `summary` / `note` / `audit_note`（观察区审计待办的原始原因）
 
 ### 6.2 复核判定
 
@@ -316,7 +316,7 @@ curl -s -X POST "http://127.0.0.1:8300/admin/api/review/decision" \
        "note": "确认"}'
 ```
 
-- `decision`：`confirm`（确认保留；观察区行转正）、`remove`（移除）、`fix`（仅覆盖 `body` / `summary`）。
+- `decision`：`confirm`（确认保留；观察区行只确认保留，转正走条目编辑）、`remove`（移除）、`fix`（仅覆盖 `body` / `summary`）、`dismiss`（仅观察区行：忽略审计待办，不改状态）。
 - `topic`：`confirm` 时可把自由主题归一到词表白名单内。
 - `entry_id` 直接使用复核队列或条目接口返回的行键，放进请求体，不要用维度/主题自行拼接。
 - `entry_version` 不匹配时返回 `{"noop": true}`，表示判定作废（先到者生效）。

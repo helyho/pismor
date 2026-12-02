@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
-import { Check, Delete, Edit, Refresh, Search } from '@element-plus/icons-vue'
+import { Check, Close, Delete, Edit, Refresh, Search } from '@element-plus/icons-vue'
 
 import { api, ApiError } from '@/api/client'
 import type {
@@ -183,6 +183,7 @@ const decisionLabels: Record<ReviewDecision, string> = {
   confirm: '确认保留',
   remove: '移除',
   fix: '修正',
+  dismiss: '忽略',
 }
 
 const historyLabels: Record<string, string> = {
@@ -191,6 +192,7 @@ const historyLabels: Record<string, string> = {
   fix: '修正',
   flagged: '标记',
   audit_pending: '审计待处理',
+  audit_dismissed: '已忽略',
   expired: '过期',
   apply_failed: '应用失败',
 }
@@ -300,6 +302,8 @@ const decisionMutation = useMutation<ReviewDecisionResult, Error, ReviewDecision
       ElMessage.success(`已归一为 ${result.rekeyed_to}`)
     } else if (payload.decision === 'fix') {
       ElMessage.success('内容已修正，记忆仍需确认')
+    } else if (payload.decision === 'dismiss') {
+      ElMessage.success('已忽略该审计待办，条目仍保留在观察区')
     } else {
       ElMessage.success(`${decisionLabels[payload.decision]}已生效`)
     }
@@ -343,7 +347,7 @@ async function removeSelected(): Promise<void> {
   if (!item) return
   try {
     await ElMessageBox.confirm(
-      `确认移除「${item.summary}」？记忆与证据链会一起删除。`,
+      `确认移除「${item.summary}」？记忆与证据链会一起删除，且不可恢复。`,
       '移除记忆',
       {
         type: 'warning',
@@ -355,6 +359,11 @@ async function removeSelected(): Promise<void> {
     return
   }
   const payload = payloadFor('remove')
+  if (payload) mutateDecision(payload)
+}
+
+function dismissSelected(): void {
+  const payload = payloadFor('dismiss')
   if (payload) mutateDecision(payload)
 }
 
@@ -410,13 +419,18 @@ function onKeydown(event: KeyboardEvent): void {
       move(-1)
       break
     case 'a':
+      if (detail.value?.entry.status === 'orphan_topic') break
       confirmSelected()
       break
     case 'd':
       void removeSelected()
       break
     case 'f':
+      if (detail.value?.entry.status === 'orphan_topic') break
       openFix()
+      break
+    case 'x':
+      if (detail.value?.entry.status === 'orphan_topic') dismissSelected()
       break
     default:
       return
@@ -762,11 +776,30 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
           <div class="review-actions">
             <el-input v-model="note" clearable placeholder="处理备注（可选）" />
-            <el-button type="primary" :icon="Check" :loading="deciding" @click="confirmSelected">
+            <el-button
+              v-if="detail && detail.entry.status !== 'orphan_topic'"
+              type="primary"
+              :icon="Check"
+              :loading="deciding"
+              @click="confirmSelected"
+            >
               确认保留 <kbd>A</kbd>
             </el-button>
-            <el-button type="warning" :icon="Edit" :disabled="!detail" @click="openFix">
+            <el-button
+              v-if="detail && detail.entry.status !== 'orphan_topic'"
+              type="warning"
+              :icon="Edit"
+              @click="openFix"
+            >
               修正 <kbd>F</kbd>
+            </el-button>
+            <el-button
+              v-if="detail && detail.entry.status === 'orphan_topic'"
+              :icon="Close"
+              :loading="deciding"
+              @click="dismissSelected"
+            >
+              忽略 <kbd>X</kbd>
             </el-button>
             <el-button type="danger" :icon="Delete" :loading="deciding" @click="removeSelected">
               移除 <kbd>D</kbd>

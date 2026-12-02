@@ -21,12 +21,19 @@ STATUSES = (
     "archived",
 )
 
-# 管线自动写入（spec §6 状态机图）；含 deleted 终态。
+# 物理删除的目标不是 DB 状态：这两条只描述"允许删除的源状态"，
+# 实际走 DELETE，不参与 check_transition 的边校验。
+DELETE_TARGETS = frozenset({
+    ("pending_review", "deleted"),
+    ("orphan_topic", "deleted"),
+})
+
+# 管线自动写入（spec §6 状态机图）。
 AUTO_EDGES = frozenset({
     ("active", "degraded"), ("active", "archived"),
     ("degraded", "active"), ("degraded", "archived"),
-    ("pending_review", "active"), ("pending_review", "deleted"),
-    ("orphan_topic", "active"), ("orphan_topic", "deleted"),
+    ("pending_review", "active"),
+    ("orphan_topic", "active"),
 })
 
 # 审计可把存量条目打回复核（spec §6 `[*] --> pending_review`）；writer 不写这条边。

@@ -481,7 +481,9 @@ def _drop_expired_reviews(conn, now):
     """pending_review 超 14 天 → 物理删除（行+证据链）并写 review_history 留痕。"""
     rows = conn.execute(
         f"SELECT * FROM entries WHERE {_ALIVE} AND status='pending_review'"
-        "   AND julianday(created_at) < julianday(?) - 14", (now,)).fetchall()
+        "   AND CASE WHEN variant='snapshot' THEN julianday(updated_at)"
+        "            ELSE julianday(created_at) END"
+        "       < julianday(?) - 14", (now,)).fetchall()
     _physically_drop(conn, rows, require_statuses=("pending_review",))
     for r in rows:
         conn.execute(

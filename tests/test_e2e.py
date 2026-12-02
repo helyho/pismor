@@ -18,6 +18,9 @@ from pismor.core.db import get_conn, init_schema
 
 REPO = Path(__file__).resolve().parent.parent
 NOW = "2026-11-24T10:00:00+08:00"
+# 测试固定 NOW，但 clarifier.match_incoming 用真实系统时钟做 TTL 过滤；
+# 显式给足 TTL，避免用例随实际日期推移被当成过期而静默失效。
+PENDING_TTL_DAYS = 3650
 
 
 def S(name, response):
@@ -366,8 +369,8 @@ def test_clarification_updates_only_pending_pair_rows(client_with_script, db):
                (json.dumps([main_id]), plus_id))
     _seed(db, "preference", "lang", "主语言 Python")
     db.execute("INSERT INTO pending_clarifications (user_source,user_id,conflicting_ids,"
-               "question,issued_at) VALUES ('webchat','u1',?, 'q', ?)",
-               (json.dumps([main_id, plus_id]), NOW))
+               "question,issued_at,ttl_days) VALUES ('webchat','u1',?, 'q', ?, ?)",
+               (json.dumps([main_id, plus_id]), NOW, PENDING_TTL_DAYS))
     db.commit()
     script = [
         S("clarification_answer_check", {"is_answer": True}),

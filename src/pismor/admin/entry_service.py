@@ -364,9 +364,23 @@ def check_entry_edit(
     )
     errors.extend(fe.message for fe in content_errors)
     codes.extend(fe.code for fe in content_errors)
-    new_topic, topic_errors, topic_warnings = check_taxonomy(
-        taxonomy, new_dimension, new_topic, allow_foreign=not key_changed,
+    # 观察区存量行（dimension='orphan'）不在词表里，原地改正文时必须跳过
+    # 维度校验；要改主题就同时改成 active 并归入词表维度。
+    retaining_orphan = (
+        row["dimension"] == "orphan"
+        and status == "orphan_topic"
+        and new_dimension == "orphan"
     )
+    if retaining_orphan:
+        topic_errors, topic_warnings = [], []
+        if new_topic != row["topic"]:
+            topic_errors.append(FieldError(
+                "topic", "orphan_topic_topic_change",
+                "观察区条目不能直接改主题；请改为启用并归入词表维度"))
+    else:
+        new_topic, topic_errors, topic_warnings = check_taxonomy(
+            taxonomy, new_dimension, new_topic, allow_foreign=not key_changed,
+        )
     errors.extend(fe.message for fe in topic_errors)
     codes.extend(fe.code for fe in topic_errors)
     warnings.extend(topic_warnings)
@@ -392,6 +406,20 @@ def check_entry_edit(
     confidence = min(confidence, cap)
     if status == "degraded" and not (degraded_reason or "").strip():
         warnings.append("状态为降级但未填写降级原因")
+
+    # 观察区行必须保留 topic_new：普通条目手工改成 orphan_topic 后既不会被日批
+    # 聚合，也不召回、不进复核，会成为永久滞留的僵尸行。
+    if status == "orphan_topic":
+        keeps_topic_new = new_topic == row["topic"]
+        resulting_topic_new = row["topic_new"] if keeps_topic_new else None
+        if not resulting_topic_new:
+            errors.append("观察区条目必须保留待确认主题；普通条目不能手工设为观察区")
+            codes.append("orphan_topic_missing_topic_new")
+    # conflict 副本只能停留 active/degraded/archived；转 pending_review 会撞
+    # entries 组合触发器，这里提前给出可读错误而不是 500。
+    if status == "pending_review" and row["variant"] == "conflict":
+        errors.append("冲突副本不能直接转入待复核，请先处理冲突或改选其他状态")
+        codes.append("conflict_to_pending_review")
 
     # 编辑改键命中存活 taboo：与新建同规则降级，不硬拒（人工仍可覆盖）
     taboo_conflict = None

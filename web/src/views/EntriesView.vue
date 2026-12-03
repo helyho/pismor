@@ -147,6 +147,14 @@ function filterBy(field: 'dimension' | 'topic' | 'source', value: string): void 
   page.value = 1
 }
 
+function filterSameTopic(row: any): void {
+  source.value = row.user_source
+  userId.value = row.user_id
+  dimension.value = row.dimension
+  topic.value = row.topic
+  page.value = 1
+}
+
 const editVisible = ref(false)
 const editTarget = ref<{
   user_source: string
@@ -413,6 +421,7 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column label="" width="140">
           <template #default="{ row }">
+            <el-button link type="primary" @click.stop="filterSameTopic(row)">同主题</el-button>
             <el-button link type="primary" @click.stop="openEntry(row)">查看</el-button>
             <el-button
               v-if="auth.can('memory.write')"

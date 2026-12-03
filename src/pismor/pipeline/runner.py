@@ -166,7 +166,7 @@ def _run(conn, settings: Settings, event, taxonomy, llm, embedder) -> None:
     _record_drops(conn, us, uid, dropped, origin_type, origin_ref, now)
     _write_pending(conn, us, uid, review, origin_type, origin_ref, now,
                    embedder=embedder)
-    actions = resolver.resolve(conn, us, uid, auto, llm)
+    actions = resolver.resolve(conn, us, uid, auto, llm, taxonomy)
     # 复活门槛与显式直通门槛联动：auto_min 调低时，同一置信度的新证据也能复活 degraded
     _apply(conn, us, uid, actions, embedder, origin_type, origin_ref, now,
            revive_min_confidence=settings.gate.auto_min, llm=llm)

@@ -50,19 +50,51 @@ _NEIGHBOR_PAIRS = {"taboo": ("preference",), "preference": ("taboo",)}
 _NEIGHBOR_LIMIT = 5
 
 
-def resolve(conn, user_source, user_id, candidates, llm):
+def _duplicate_in_rows(rows, candidate):
+    """多值主题内找同义行：只比 active/degraded 规范行，相似度达阈值即重复。"""
+    from pismor.pipeline.similarity import DEFAULT_SIMILARITY, similarity
+
+    best, score = None, 0.0
+    for row in rows:
+        if row["status"] not in ("active", "degraded"):
+            continue
+        current = similarity(row["body"], candidate.get("body"))
+        if current > score:
+            best, score = row, current
+    return best if best is not None and score >= DEFAULT_SIMILARITY else None
+
+
+def resolve(conn, user_source, user_id, candidates, llm, taxonomy=None):
     actions = []
     for c in candidates:
         if c.get("status") == "orphan_topic":
             actions.append({"op": "ORPHAN", "candidate": c})
             continue
-        existing = conn.execute(
+        rows = conn.execute(
             "SELECT * FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
             " AND variant='normal' AND status!='archived'"
             # 同键多 normal（pending 候选按 seq 排队）时优先演进 active/degraded 规范行
             " ORDER BY CASE WHEN status='pending_review' THEN 1 ELSE 0 END, variant_seq",
-            (user_source, user_id, c["dimension"], c["topic"])).fetchone()
+            (user_source, user_id, c["dimension"], c["topic"])).fetchall()
+        existing = rows[0] if rows else None
         if existing is None:
+            target = judge_with_taboo(conn, user_source, user_id, c, llm, strict=False)
+            if target is not None:
+                actions.append({"op": "CONFLICT", "candidate": c,
+                                "target": (target.dimension, target.topic)})
+                continue
+            actions.append({"op": "ADD", "candidate": c})
+            continue
+        dim = taxonomy.dimensions.get(c["dimension"]) if taxonomy else None
+        multi = bool(dim and c["topic"] in dim.topics and dim.is_multi(c["topic"]))
+        if multi:
+            # 多值主题：同义表述只强化，不同内容直接并存，不再交给决策模型。
+            duplicate = _duplicate_in_rows(rows, c)
+            if duplicate is not None:
+                actions.append({"op": "NOOP", "candidate": c,
+                                "target": (duplicate["dimension"], duplicate["topic"]),
+                                "target_id": duplicate["id"]})
+                continue
             target = judge_with_taboo(conn, user_source, user_id, c, llm, strict=False)
             if target is not None:
                 actions.append({"op": "CONFLICT", "candidate": c,

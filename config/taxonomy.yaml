@@ -118,6 +118,7 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
       缩进: code_style
       命名风格: code_style
 
+      newtopic: style
   - key: fact
     name: 事实
     priority: 3

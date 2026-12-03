@@ -153,18 +153,27 @@ def apply_review_decision(
                 return result
             # 改键：id 稳定，同 topic 的全部 variant 级联到新 topic
             new_seq = row["variant_seq"]
+            new_variant = row["variant"]
+            if row["variant"] == writer.VARIANT_ORPHAN:
+                dim_obj = taxonomy.dimensions.get(row["dimension"]) if taxonomy else None
+                if dim_obj is not None and topic in (dim_obj.topics or []):
+                    # 人工把观察区主题归一进词表：直接转正，不再留在观察区
+                    new_status = "active"
+                    new_variant = writer.VARIANT_NORMAL
+                    new_seq = 0
             if row["variant"] not in (writer.VARIANT_NORMAL, writer.VARIANT_ORPHAN):
                 # 目标键可能已有同形态同序号：主行按目标 MAX+1 重排
                 new_seq = writer._next_variant_seq(
                     conn, user_source, user_id, row["dimension"], topic,
                     row["variant"])
             cur = conn.execute(
-                "UPDATE entries SET status=?, topic=?, variant_seq=?,"
+                "UPDATE entries SET status=?, variant=?, topic=?, variant_seq=?,"
+                " topic_new=NULL,"
                 " degraded_reason=NULL, conflict_with=NULL,"
                 " review_reason=NULL, review_reason_code=NULL, updated_at=?"
                 " WHERE user_source=? AND user_id=? AND id=? AND updated_at=?",
-                (new_status, topic, new_seq, now, user_source, user_id, row["id"],
-                 entry_version))
+                (new_status, new_variant, topic, new_seq, now, user_source, user_id,
+                 row["id"], entry_version))
             if cur.rowcount == 0:
                 return {"noop": True}
             writer.rekey_topic(

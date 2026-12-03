@@ -763,3 +763,25 @@ def test_extraction_drops_summary_and_resolve(tmp_path):
     res = client.post(f"/admin/api/extraction-drops/{drop_id}/resolve")
     assert res.status_code == 200
     assert client.get("/admin/api/extraction-drops").json()["items"] == []
+
+
+def test_confirm_orphan_with_vocab_topic_promotes_to_active(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, dimension="preference", topic="newtopic",
+                            status="pending_review", variant="orphan")
+        conn.execute("UPDATE entries SET topic_new='newtopic' WHERE id=?", (eid,))
+        conn.commit()
+        version = conn.execute(
+            "SELECT updated_at FROM entries WHERE id=?", (eid,)).fetchone()[0]
+    res = client.post("/admin/api/review/decision", json={
+        "user_source": "webchat", "user_id": "u1", "entry_id": eid,
+        "decision": "confirm", "entry_version": version, "topic": "style",
+    })
+    assert res.status_code == 200
+    with closing(get_conn(db_path)) as conn:
+        row = conn.execute(
+            "SELECT status, variant, topic, topic_new FROM entries WHERE id=?",
+            (eid,)).fetchone()
+    assert (row["status"], row["variant"], row["topic"], row["topic_new"]) == (
+        "active", "normal", "style", None)

@@ -30,6 +30,7 @@ def summary(request: Request, days: int = Query(30, ge=1, le=365),
             "SELECT dimension_raw, reason, COUNT(*) AS count,"
             " MIN(ts) AS first_ts, MAX(ts) AS latest_ts"
             " FROM extraction_drops WHERE ts >= ? AND replayed_at IS NULL"
+            " AND reason='dimension_uncovered'"
             " GROUP BY dimension_raw, reason ORDER BY count DESC, dimension_raw",
             (_since(days),)).fetchall()
     return {"days": days, "items": [dict(r) for r in rows]}
@@ -37,6 +38,7 @@ def summary(request: Request, days: int = Query(30, ge=1, le=365),
 
 @router.get("")
 def list_rows(request: Request, dimension_raw: str | None = None,
+              reason: str | None = "dimension_uncovered",
               include_resolved: bool = False, limit: int = Query(100, ge=1, le=500),
               _=Depends(require("taxonomy.read"))):
     settings = get_settings(request)
@@ -44,6 +46,9 @@ def list_rows(request: Request, dimension_raw: str | None = None,
     if dimension_raw is not None:
         where.append("dimension_raw = ?")
         args.append(dimension_raw)
+    if reason:
+        where.append("reason = ?")
+        args.append(reason)
     if not include_resolved:
         where.append("replayed_at IS NULL")
     sql = ("SELECT id, ts, user_source, user_id, dimension_raw, topic_raw, summary,"

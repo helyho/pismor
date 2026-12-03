@@ -5,6 +5,7 @@ import type {
   EntryVectorRebuildPayload,
   EntryVectorRebuildResult,
   TopicMap,
+  TopicDetailMap,
 } from './types'
 
 export class ApiError extends Error {
@@ -81,6 +82,10 @@ export function createEntry(payload: EntryCreatePayload): Promise<EntryCreateRes
 
 export function listEntryTopics(): Promise<TopicMap> {
   return api('/entries/topics')
+}
+
+export function listEntryTopicsDetailed(): Promise<TopicDetailMap> {
+  return api('/entries/topics?detail=1')
 }
 
 export function rebuildEntryVector(

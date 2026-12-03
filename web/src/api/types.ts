@@ -135,6 +135,16 @@ export interface ReviewConflict {
   status: string
 }
 
+export interface ReviewSibling {
+  id: string
+  dimension: string
+  topic: string
+  variant: string
+  variant_seq: number
+  status: string
+  summary: string
+}
+
 export interface ReviewDetail {
   entry: ReviewEntry
   sources: ReviewSource[]
@@ -142,6 +152,8 @@ export interface ReviewDetail {
   clarifications: ReviewClarification[]
   conflicts: ReviewConflict[]
   allowed_topics: string[]
+  multi: boolean
+  siblings: ReviewSibling[]
 }
 
 export type ReviewDecision = 'confirm' | 'remove' | 'fix' | 'dismiss'
@@ -156,14 +168,17 @@ export interface ReviewDecisionPayload {
   body?: string
   summary?: string
   topic?: string
+  target_id?: string
 }
 
 export interface ReviewDecisionResult {
   noop: boolean
   updated?: number | null
   merged_into?: string | null
+  merged_into_id?: string | null
   rekeyed_to?: string | null
   invalid_topic?: boolean | null
+  invalid_target?: boolean | null
 }
 
 export type EntryStatus =
@@ -567,3 +582,11 @@ export interface AdminAuditFacets {
   actions: string[]
   actors: string[]
 }
+
+export interface TopicDetail {
+  multi: boolean
+  sensitive: boolean
+  aliases: string[]
+}
+
+export type TopicDetailMap = Record<string, Record<string, TopicDetail>>

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { ApiError, createEntry, listEntryTopics, validateCreateEntry } from '@/api/client'
+import { ApiError, createEntry, listEntryTopics, listEntryTopicsDetailed, validateCreateEntry } from '@/api/client'
 import type {
   EntryConflictRow,
   EntryCreatePayload,
@@ -10,6 +10,7 @@ import type {
   EntryValidateResult,
   EntryWriteErrorDetail,
   FieldError,
+  TopicDetailMap,
 } from '@/api/types'
 import ConflictPanel from './ConflictPanel.vue'
 
@@ -40,6 +41,7 @@ const visible = computed({
 const saving = ref(false)
 const checking = ref(false)
 const topics = ref<Record<string, string[]>>({})
+const topicDetails = ref<TopicDetailMap>({})
 const topicsError = ref('')
 const topicsLoading = ref(false)
 const validate = ref<EntryValidateResult | null>(null)
@@ -86,6 +88,9 @@ function emptyForm(): EntryCreatePayload {
 const form = ref<EntryCreatePayload>(emptyForm())
 const dimensionOptions = computed(() => Object.keys(topics.value))
 const topicOptions = computed(() => topics.value[form.value.dimension] ?? [])
+const selectedTopicMeta = computed(
+  () => topicDetails.value[form.value.dimension]?.[form.value.topic] ?? null,
+)
 const topicsReady = computed(() => dimensionOptions.value.length > 0)
 
 const originRefText = computed({
@@ -149,9 +154,15 @@ async function loadTopics(): Promise<void> {
   topicsLoading.value = true
   topicsError.value = ''
   try {
-    topics.value = await listEntryTopics()
+    const [list, detail] = await Promise.all([
+      listEntryTopics(),
+      listEntryTopicsDetailed(),
+    ])
+    topics.value = list
+    topicDetails.value = detail
   } catch (e) {
     topics.value = {}
+    topicDetails.value = {}
     topicsError.value = `词表加载失败：${e instanceof Error ? e.message : String(e)}`
   } finally {
     topicsLoading.value = false
@@ -442,6 +453,17 @@ watch(
               >
                 <el-option v-for="item in topicOptions" :key="item" :label="item" :value="item" />
               </el-select>
+              <div v-if="selectedTopicMeta" class="topic-meta">
+                <el-tag v-if="selectedTopicMeta.multi" size="small" type="success">多值主题</el-tag>
+                <el-tag v-else size="small" type="info">单值主题</el-tag>
+                <el-tag v-if="selectedTopicMeta.sensitive" size="small" type="warning">敏感主题</el-tag>
+                <span v-if="selectedTopicMeta.multi" class="topic-meta__hint">
+                  同一主题可以有多条独立记忆；内容重复时后端会返回 409。
+                </span>
+                <span v-else class="topic-meta__hint">
+                  同一主题只保留一条记忆；已有条目时请改用编辑或合并。
+                </span>
+              </div>
             </el-form-item>
           </div>
 
@@ -609,5 +631,19 @@ watch(
     align-items: flex-end;
     flex-direction: column;
   }
+}
+</style>
+
+<style scoped>
+.topic-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.topic-meta__hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

@@ -79,11 +79,25 @@ def entry_detail(
             auto_min=settings.gate.auto_min,
             inferred_cap=settings.gate.inferred_cap,
         )
+        siblings = []
+        if detail is not None:
+            entry = detail["entry"]
+            siblings = [dict(row) for row in conn.execute(
+                "SELECT id, dimension, topic, variant, variant_seq, status, summary"
+                " FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
+                " AND id<>? AND status IN ('active','degraded','pending_review')"
+                " ORDER BY variant_seq, updated_at DESC",
+                (user_source, user_id, entry["dimension"], entry["topic"], entry_id),
+            ).fetchall()]
     if detail is None:
         raise HTTPException(status_code=404, detail="entry not found")
     # 供复核台把自由 topic 归一到白名单（confirm 的 topic 参数只能在白名单内）
     dim = get_taxonomy(request).dimensions.get(detail["entry"]["dimension"])
     detail["allowed_topics"] = list(getattr(dim, "topics", None) or []) if dim else []
+    detail["multi"] = bool(
+        dim and detail["entry"]["topic"] in (dim.topics or [])
+        and dim.is_multi(detail["entry"]["topic"]))
+    detail["siblings"] = siblings
     return detail
 
 

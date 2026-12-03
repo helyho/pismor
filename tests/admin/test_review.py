@@ -67,14 +67,15 @@ def _insert_entry(
     confidence=0.9,
     review_reason=None,
     review_reason_code=None,
+    entry_id=None,
 ):
     degraded_reason = None
     archived_at = None
     if status == "archived" and variant == "normal":
         variant, variant_seq = "trace", 1
         degraded_reason, archived_at = "superseded", updated_at
-    entry_id = (f"{dimension}_{topic}" if variant == "normal"
-                else f"{dimension}_{topic}_{variant}")
+    entry_id = entry_id or (f"{dimension}_{topic}" if variant == "normal"
+                            else f"{dimension}_{topic}_{variant}")
     conn.execute(
         "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
         "status,body,summary,created_at,updated_at,last_reinforced_at,degraded_reason,"
@@ -785,3 +786,24 @@ def test_confirm_orphan_with_vocab_topic_promotes_to_active(tmp_path):
             (eid,)).fetchone()
     assert (row["status"], row["variant"], row["topic"], row["topic_new"]) == (
         "active", "normal", "style", None)
+
+
+def test_review_detail_lists_multi_siblings(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        first = _insert_entry(conn, dimension="taboo", topic="format",
+                              status="active", summary="不用公式",
+                              body="别再给我写 Excel 公式", variant_seq=0)
+        second = _insert_entry(conn, dimension="taboo", topic="format",
+                               status="pending_review", summary="不用表情",
+                               body="不要在回答里用 emoji", variant_seq=1,
+                               entry_id="taboo_format_pending")
+        conn.commit()
+
+    res = client.get("/admin/api/review/entry", params={
+        "user_source": "webchat", "user_id": "u1", "entry_id": second})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["multi"] is True
+    assert [sib["id"] for sib in body["siblings"]] == [first]
+    assert body["siblings"][0]["variant_seq"] == 0

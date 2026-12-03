@@ -37,6 +37,7 @@ const selectedKey = ref<string | null>(null)
 const pendingIndex = ref(0)
 const note = ref('')
 const targetTopic = ref('')
+const targetEntryId = ref('')
 const fixVisible = ref(false)
 const fixSummary = ref('')
 const fixBody = ref('')
@@ -267,6 +268,7 @@ watch(
   () => detailData.value?.entry.id,
   () => {
     targetTopic.value = detailData.value?.entry.topic ?? ''
+    targetEntryId.value = ''
   },
   { immediate: true },
 )
@@ -278,7 +280,7 @@ async function refresh(): Promise<void> {
 
 function payloadFor(
   decision: ReviewDecision,
-  extra: { body?: string; summary?: string; topic?: string } = {},
+  extra: { body?: string; summary?: string; topic?: string; target_id?: string } = {},
 ): ReviewDecisionPayload | null {
   const item = selected.value
   if (!item) return null
@@ -304,6 +306,8 @@ const decisionMutation = useMutation<ReviewDecisionResult, Error, ReviewDecision
       ElMessage.warning('记忆已被其他人更新，本次判定作废，已刷新')
     } else if (result.invalid_topic) {
       ElMessage.warning('目标主题不在该维度白名单内')
+    } else if (result.invalid_target) {
+      ElMessage.warning('目标条目不在同一维度，无法合并')
     } else if (result.merged_into) {
       ElMessage.success(`已合并到 ${result.merged_into}`)
     } else if (result.rekeyed_to) {
@@ -343,9 +347,13 @@ function mutateDecision(payload: ReviewDecisionPayload): void {
 function confirmSelected(): void {
   if (!selected.value) return
   const current = detailData.value?.entry.topic
-  const extra = targetTopic.value && targetTopic.value !== current
-    ? { topic: targetTopic.value }
-    : {}
+  const extra: { topic?: string; target_id?: string } = {}
+  if (targetTopic.value && targetTopic.value !== current) {
+    extra.topic = targetTopic.value
+  }
+  if (targetEntryId.value) {
+    extra.target_id = targetEntryId.value
+  }
   const payload = payloadFor('confirm', extra)
   if (payload) mutateDecision(payload)
 }
@@ -751,6 +759,22 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <pre class="body-text">{{ detail.entry.body }}</pre>
           </section>
 
+          <section v-if="detail.siblings.length" class="detail-section">
+            <h4>同主题条目 <span class="muted">{{ detail.siblings.length }}</span></h4>
+            <el-radio-group v-model="targetEntryId" class="sibling-list">
+              <el-radio value="">
+                保留本条{{ detail.multi ? '（确认后与已有条目并存）' : '（确认后替换旧值）' }}
+              </el-radio>
+              <el-radio v-for="sib in detail.siblings" :key="sib.id" :value="sib.id">
+                #{{ sib.variant_seq }} {{ sib.summary }}
+                <span class="muted">（{{ statusLabel(sib.status) }}）</span>
+              </el-radio>
+            </el-radio-group>
+            <div class="muted sibling-hint">
+              选择另一条会把本条的证据链合并过去，本条删除；不选则按主题类型处理。
+            </div>
+          </section>
+
           <section class="detail-section">
             <h4>证据链 <span class="muted">{{ detail.sources.length }}</span></h4>
             <el-table :data="detail.sources" size="small" empty-text="暂无证据">
@@ -792,6 +816,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             />
           </section>
 
+          <div v-if="detail" class="confirm-hint muted">
+            {{ detail.multi ? '同主题允许多条：确认后与已有条目并存' : '同主题单值：确认后用本条替换旧值' }}
+          </div>
           <div class="review-actions">
             <el-input v-model="note" clearable placeholder="处理备注（可选）" />
             <el-button
@@ -1198,5 +1225,22 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+</style>
+
+<style scoped>
+.sibling-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.sibling-hint {
+  margin-top: 6px;
+  font-size: 12px;
+}
+.confirm-hint {
+  font-size: 12px;
+  margin: 6px 0;
 }
 </style>

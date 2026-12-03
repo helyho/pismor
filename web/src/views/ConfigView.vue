@@ -13,8 +13,7 @@ import type {
 import ConfigField from '@/components/ConfigField.vue'
 import JsonObjectEditor from '@/components/JsonObjectEditor.vue'
 import KeywordListEditor from '@/components/KeywordListEditor.vue'
-import TopicAliasesEditor from '@/components/TopicAliasesEditor.vue'
-import TopicOverridesEditor from '@/components/TopicOverridesEditor.vue'
+import TopicsEditor from '@/components/TopicsEditor.vue'
 import ValidationPanel from '@/components/ValidationPanel.vue'
 import { formatDateTime } from '@/utils/format'
 
@@ -284,17 +283,6 @@ function dimensionField(dim: AnyRecord, key: string): any {
   return dim[key]
 }
 
-function setTopics(dim: AnyRecord, topics: string[]): void {
-  dim.topics = topics
-  const disabled = Array.isArray(dim.disabled_topics) ? dim.disabled_topics : []
-  dim.disabled_topics = disabled.filter((topic: string) => topics.includes(topic))
-}
-
-function setDisabledTopics(dim: AnyRecord, topics: string[]): void {
-  const allowed = new Set(Array.isArray(dim.topics) ? dim.topics : [])
-  dim.disabled_topics = topics.filter((topic) => allowed.has(topic))
-}
-
 function addDimension(): void {
   if (!Array.isArray(taxonomyDraft.value.dimensions)) {
     taxonomyDraft.value.dimensions = []
@@ -312,12 +300,10 @@ function addDimension(): void {
     key,
     name: '新维度',
     priority: Math.max(0, ...priorities) + 10,
-    topics: [],
+    topics: {},
     guidance: '',
     sensitive: false,
-    topic_aliases: {},
-    topic_overrides: {},
-    disabled_topics: [],
+    multi: false,
   })
   taxonomyMode.value = 'form'
   activeDimension.value = String(list.length - 1)
@@ -389,7 +375,7 @@ async function loadDrops() {
   }
 }
 
-function addDimensionFromDrop(row: DropSummary) {
+function addDimensionFromDrop(row: any) {
   const raw = (row.dimension_raw || '').trim()
   if (!raw) return
   addDimension()
@@ -404,7 +390,7 @@ function addDimensionFromDrop(row: DropSummary) {
   message.value = `已把 ${raw} 填入新维度，请补充判定要点后校验并保存`
 }
 
-async function replayDrop(row: DropSummary) {
+async function replayDrop(row: any) {
   const query = `dimension_raw=${encodeURIComponent(row.dimension_raw ?? '')}&limit=1`
   try {
     const res = await api<{ items: Array<Record<string, any>> }>(`/extraction-drops?${query}`)
@@ -426,7 +412,7 @@ async function replayDrop(row: DropSummary) {
   }
 }
 
-async function resolveDrop(row: DropSummary) {
+async function resolveDrop(row: any) {
   try {
     const query = `dimension_raw=${encodeURIComponent(row.dimension_raw ?? '')}&limit=50`
     const res = await api<{ items: Array<Record<string, any>> }>(`/extraction-drops?${query}`)
@@ -704,50 +690,26 @@ onMounted(loadDrops)
                     @update:model-value="(value) => (dim.guidance = value)"
                   />
                 </ConfigField>
-                <ConfigField label="topics" :hint="taxonomyHint('dimensions[].topics')">
+                <ConfigField label="multi" hint="维度默认：主题未单独配置时是否允许多条">
                   <el-select
-                    :model-value="dimensionField(dim, 'topics') ?? []"
-                    multiple
-                    filterable
-                    allow-create
-                    default-first-option
+                    :model-value="String(dimensionField(dim, 'multi') ?? false)"
                     style="width: 100%"
-                    @update:model-value="(value) => setTopics(dim, value)"
+                    @update:model-value="(value) => (dim.multi = value === 'true')"
                   >
-                    <el-option v-for="topic in dim.topics ?? []" :key="topic" :label="topic" :value="topic" />
+                    <el-option label="false（单值）" value="false" />
+                    <el-option label="true（多值）" value="true" />
                   </el-select>
                 </ConfigField>
                 <ConfigField
-                  label="disabled_topics"
-                  :hint="taxonomyHint('dimensions[].disabled_topics')"
-                >
-                  <el-select
-                    :model-value="dim.disabled_topics ?? []"
-                    multiple
-                    filterable
-                    style="width: 100%"
-                    @update:model-value="(value) => setDisabledTopics(dim, value)"
-                  >
-                    <el-option v-for="topic in dim.topics ?? []" :key="topic" :label="topic" :value="topic" />
-                  </el-select>
-                  <div class="muted">停用后保留存量记忆，只阻止新记忆；存量记忆不会被审计隔离。</div>
-                </ConfigField>
-                <ConfigField label="topic_aliases" :hint="taxonomyHint('dimensions[].topic_aliases')" wide>
-                  <TopicAliasesEditor
-                    :model-value="dim.topic_aliases"
-                    :topics="dim.topics ?? []"
-                    @update:model-value="(value) => (dim.topic_aliases = value)"
-                  />
-                </ConfigField>
-                <ConfigField
-                  label="topic_overrides"
-                  :hint="taxonomyHint('dimensions[].topic_overrides')"
+                  label="topics"
+                  hint="每个主题的 aliases/multi/sensitive/disable 都在行内配置"
                   wide
                 >
-                  <TopicOverridesEditor
-                    :model-value="dim.topic_overrides"
-                    :topics="dim.topics ?? []"
-                    @update:model-value="(value) => (dim.topic_overrides = value)"
+                  <TopicsEditor
+                    :model-value="dim.topics"
+                    :dimension-multi="Boolean(dim.multi)"
+                    :dimension-sensitive="dim.sensitive ?? false"
+                    @update:model-value="(value) => (dim.topics = value)"
                   />
                 </ConfigField>
               </el-card>

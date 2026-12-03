@@ -142,6 +142,16 @@ class ReviewConflictOut(BaseModel):
     status: str
 
 
+class ReviewSiblingOut(BaseModel):
+    id: str
+    dimension: str
+    topic: str
+    variant: str
+    variant_seq: int
+    status: str
+    summary: str
+
+
 class ReviewDetailOut(BaseModel):
     entry: ReviewEntryOut
     sources: list[ReviewSourceOut]
@@ -149,6 +159,8 @@ class ReviewDetailOut(BaseModel):
     clarifications: list[ReviewClarificationOut]
     conflicts: list[ReviewConflictOut]
     allowed_topics: list[str] = Field(default_factory=list)  # confirm 时可归一的目标 topic
+    multi: bool = False  # 同主题是否允许多条；确认时决定并存还是替换
+    siblings: list[ReviewSiblingOut] = Field(default_factory=list)  # 同主题其他存活行，供合并选择
 
 
 class ReviewDecisionIn(BaseModel):

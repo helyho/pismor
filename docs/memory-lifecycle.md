@@ -8,7 +8,7 @@
 
 1. **SQLite 是唯一真相源**：条目、证据、审计、任务、已见事件全部落库；YAML 只是可热更新的配置词表。
 2. **taboo 恒第一**：排序、必带、预算、冲突裁决、衰减豁免、词表冻结六个环节都单独硬编码，不依赖配置。
-3. **一条记忆 = 四元组 + 证据链**：`(user_source, user_id, dimension, topic)` 只允许一条 `normal` 行；`entries.id` 是稳定 uuid 行键，`sources.entry_id` 指向它，与维度/主题无关。
+3. **一条记忆 = 四元组 + 证据链，多值主题除外**：`(user_source, user_id, dimension, topic)` 默认只允许一条 `normal` 行；词表里 `multi: true` 的主题（如 `taboo.format`）允许多条，靠 `variant_seq` 排队。`entries.id` 是稳定 uuid 行键，`sources.entry_id` 指向它，与维度/主题无关。
 4. **无 quote 不入库**：写入器与审计双重把关；quote 是用户原话，不是模型摘要。
 5. **词表即边界**：维度/主题必须来自 taxonomy；词表外的话题只能进观察区或人工复核，不能静默落库。
 6. **显式才直通**：`confidence ≥ gate.auto_min` 且 `kind == explicit` 才是 auto；`inferred` 置信压顶 0.8；低于 `review_min` 直接丢。
@@ -110,8 +110,8 @@
 
 - 维度、主题必须来自 `config/taxonomy.yaml`；词表外维度统一进观察区（`orphan`）。
 - 词表外主题：非 taboo → 观察区；taboo → 强制复核（`force_review`），不会以新主题身份直接入库。
-- `disabled_topics` 只停用新写入：抽取直接丢弃；存量条目仍可读、可召回、可审计。
-- 主题别名 `topic_aliases` 只在 canonical 目标仍合法时改写，避免别名把条目带出词表。来源：人工维护 + 日批 `new_topic` 晋升时自动补写（含 LLM 扩写的同义说法）。
+- 主题配置 `disable: true` 只停用新写入：抽取直接丢弃；存量条目仍可读、可召回、可审计。
+- 主题别名写在主题自身的 `aliases` 里，只在 canonical 目标仍合法时改写，避免别名把条目带出词表。来源：人工维护 + 日批 `new_topic` 晋升时自动补写（含 LLM 扩写的同义说法）。
 - taboo 的新主题永远不能由日批自动写入；`meta.auto_activate` 只对非 taboo 生效。
 - 被引用的主题不能硬删，只能停用（配置校验强制）。
 
@@ -119,13 +119,13 @@
 
 - **无 quote 不写**：`_add`、`_update`、`_conflict`、`_insert_entry`、`_write_pending` 均拒绝空 quote。
 - **指令注入过滤**：`INSTRUCTION_RE` 同时扫 `body + quote + summary`，命中即丢；审计再扫一次 `body`。
-- **敏感主题**：只认 `dimension.topic_overrides[topic].sensitive`（不认维度级 `sensitive`）；置信压到 ≤0.6，正文/原话命中 `\d+号|\d+栋|确诊|处方` 直接丢弃。
+- **敏感主题**：认主题自身的 `sensitive: true`（主题没配时继承维度默认值）；置信压到 ≤0.6，正文/原话命中 `\d+号|\d+栋|确诊|处方` 直接丢弃。
 - **敏感新主题**：观察区晋级时若目标主题敏感，只入人工队列，不自动建桶。
 - **inferred 压顶**：`kind == inferred` 先压到 ≤0.8，因此永远无法 auto 直通。
 
 ### 3.4 主键、状态与一致性
 
-- 同一 `(user_source,user_id,dimension,topic)` 只允许一条 `normal` 行；唯一键是含 `variant,variant_seq` 的六元组。
+- `multi: false` 的主题同一 `(user_source,user_id,dimension,topic)` 只允许一条 `normal` 行；`multi: true` 允许多条，`variant_seq` 从 0 递增。唯一键仍是含 `variant,variant_seq` 的六元组。
 - `id` 与 `sources.entry_id` 必须同步；改键/合并必须迁移证据链。
 - 状态必须属于五态；迁移必须走合法边（见 §5），非法迁移抛 `IllegalTransition`，由写入器逐条隔离。
 - `normal` 行 `variant_seq=0`；`trace` 行必须 `archived`、`degraded_reason='superseded'` 且 `archived_at` 非空；`snapshot` 行必须 `pending_review`；`conflict` 行只能是 `active/degraded/archived`；`normal` 行不得 `archived`（归档必须先转 `trace`）。
@@ -191,8 +191,8 @@ POST /events
 候选过滤链（顺序有意义）：
 
 1. 维度不在词表 → `orphan`；`topic_new` 缺失时尝试 `{dimension}/{topic}`，仍为空则丢弃。`topic_new` 必须是英文 slug（小写字母/数字/下划线，1–4 段，如 `weekend_hiking`）；中文等非法值转人工复核，不直接进观察区。
-2. 合法维度：先做 `topic_aliases` 归一。
-3. `disabled_topics` → 丢弃。
+2. 合法维度：先做主题 `aliases` 归一。
+3. 主题 `disable: true` → 丢弃。
 4. topic 不在词表：
    - taboo → `force_review`（`topic_new` 清空；topic 为空时用 `unclassified`；中文 topic 不得空 topic 直接 confirm 成 active）；
    - 非 taboo → 转观察区（`orphan` + 英文 slug `topic_new`）。
@@ -421,7 +421,7 @@ POST /events
    - `new_topic` 且 `meta.auto_activate != true` → 人工队列。
 5. `_rekey`：逐行改成目标维度和主题，`status='active'`，清 `topic_new`；`id` 稳定不变、`sources.entry_id` 无需迁移；目标键已被占用则写审计 `merge_key_conflict` 并保留观察。
 6. 自动新增主题会同时追加一条回归样例（quote 用该组首条正文），提交后写回 YAML 并保留注释；版本冲突重试一次。
-7. `new_topic` 新建桶时，再用一次 LLM 扩写 3–5 条中文同义说法，与本组裸说法一起写入同维度 `topic_aliases`（只增不改，跳过已存在/已停用项）；扩写失败只告警，不影响晋升；`aggregator.expand_topic_aliases=false` 可关闭。
+7. `new_topic` 新建桶时，再用一次 LLM 扩写 3–5 条中文同义说法，与本组裸说法一起写入该主题的 `aliases`（只增不改，跳过已存在/已停用项）；扩写失败只告警，不影响晋升；`aggregator.expand_topic_aliases=false` 可关闭。
 
 > “人工队列”是 `review_history(decision='audit_pending', actor='audit')` 记录；管理端复核工作台已作为第三类队列展示（可忽略或移除），公开 `/review/queue` 不展示。转正仍走条目编辑。
 
@@ -614,7 +614,7 @@ AND julianday(updated_at) < julianday(now) - 180
 
 - 当前没有真实认证，`LOCAL_ADMIN` 拥有全部 12 项 capability。
 - 配置热更新：下一请求 / 下一轮日批生效；`db_path`、`taxonomy_path`、`embedding.dimensions` 只读。未知配置路径只进 warnings（提示「已忽略」），不计入 `changes`/`applied`。
-- 词表校验：维度/主题/priority 唯一；`disabled_topics` 必须属于 topics；topic_overrides 的 key 必须存在；回归样例 quote 非空。
+- 词表校验：维度/主题/priority 唯一；主题属性 `aliases` 不得在同一维度重复或与主题同名；主题级 `sensitive` 不得把维度敏感级别降级；`multi` 从 true 改回 false 时，存量同主题多行必须先合并；回归样例 quote 非空。
 - 条目接口：`GET /admin/api/entries`（列表，另有 `/facets`、`/detail`）、`PATCH /admin/api/entries`（预检 `/validate-edit`）、`POST /admin/api/entries`（预检 `/validate-create`，词表 `GET /entries/topics`）、`GET /entries/delete-preview` + `DELETE /entries`（条目级删除）。
 - 操作日志：`GET /admin/api/system/audit`（`limit`/`offset`/`actor`/`action`/`target`/`since`/`until`，返回 `{items,total,limit,offset}`）、`GET /admin/api/system/audit/facets`；管理后台页面 `/admin/logs`。
 - 手工创建/编辑：`user_source`/`user_id`/`dimension`/`topic` 先做首尾空白归一，再查重与落库；topic 会按别名归一为词表 canonical 值；正文上限取 `max(200, pipeline.max_body_chars)`。

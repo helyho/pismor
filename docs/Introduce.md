@@ -177,16 +177,16 @@ curl -s -X POST "http://127.0.0.1:8300/admin/api/review/decision" \
 | `pipeline` | `trigger_long_message` | 300 | 消息长度突变阈值（字符）：任一 user 消息超限即触发抽取 |
 | `pipeline` | `known_ids_limit` / `reinforce_top_k` / `max_body_chars` | 200 / 20 / 200 | 提示词规模 / 强化条数 / 候选正文截断；同时是管理端创建/编辑的正文上限（不低于 200） |
 | `aggregator` | `degrade_days` / `degrade_confidence` | 90 / 0.7 | 无强化天数×置信参与衰减（taboo 恒不时间衰减） |
-| `aggregator` | `expand_topic_aliases` | true | `new_topic` 晋升时用 LLM 扩写该 topic 的 `topic_aliases`；失败只告警不影响转正 |
+| `aggregator` | `expand_topic_aliases` | true | `new_topic` 晋升时用 LLM 扩写该主题的别名；失败只告警不影响转正 |
 | `assembler` | `tokenizer` | jieba | BM25 词法索引分词器（`jieba` 语义分词 / `bigram` 汉字二字组）；写入与查询同源，切换后重跑 `uv run scripts/rebuild_fts.py` 全量重建（启动时也会自动检测并重建） |
-| `assembler` | `taboo_budget_share` / `taboo_merge_threshold` / `related_top_k` / `half_life_days` / `clarify_ttl_days` | 0.6 / 40 / 20 / 30 / 7 | merge_task taboo 预算占比 / taboo 超此条数触发归并任务 / 相关集召回条数 / 强化时效半衰期 / 澄清 TTL |
+| `assembler` | `taboo_budget_share` / `taboo_merge_threshold` / `per_topic_limit` / `related_top_k` / `half_life_days` / `clarify_ttl_days` | 0.6 / 40 / 8 / 20 / 30 / 7 | merge_task taboo 预算占比 / taboo 超此条数触发归并任务 / 同一主题最多注入几条 / 相关集召回条数 / 强化时效半衰期 / 澄清 TTL |
 | `intake` | `max_content_chars` | 8192 | text 事件 content 上限，超限 422（拒绝而非截断） |
 | `backup` | `keep` | 30 | 快照滚动保留份数 |
 | `serve` | `daily_interval_seconds` | 86400 | 日批循环间隔 |
 
 ## 数据模型
 
-原子单元是**条目**，存于 SQLite `entries` 表（证据链在 `sources` 表 1:N）。唯一键是六元组 `UNIQUE(user_source, user_id, dimension, topic, variant, variant_seq)`：同一键只允许一条 `variant='normal'` 行（`variant_seq=0`），冲突副本用 `variant='conflict'`、轨迹行用 `variant='trace'` 并存。同键二次写入由 resolver 判定 `UPDATE`（旧行转 trace）/`CONFLICT`/`NOOP`，不是固定 NOOP。
+原子单元是**条目**，存于 SQLite `entries` 表（证据链在 `sources` 表 1:N）。唯一键是六元组 `UNIQUE(user_source, user_id, dimension, topic, variant, variant_seq)`。词表里主题的 `multi` 决定同主题能留几条 `normal`：`multi=false`（如 `identity.occupation`）只允许一条，`multi=true`（如 `taboo.format`、`fact.skill`）允许多条，`variant_seq` 从 0 递增。冲突副本用 `variant='conflict'`、轨迹行用 `variant='trace'` 并存。同键二次写入：多值主题内同义表述只强化已有行，内容不同就直接新增；单值主题由 resolver 判定 `UPDATE`（旧行转 trace）/`CONFLICT`/`NOOP`。
 
 退出 `normal`、进入 `archived` 必须先转 `variant='trace'`（`degraded_reason='superseded'` 且有 `archived_at`），不能直接归档规范行。
 
@@ -244,7 +244,7 @@ stateDiagram-v2
 - 敏感 topic（`sensitive: true`）：置信压顶 0.6，含精确位置/医疗细节特征即整条丢弃
 - 词表外主题：非 taboo 转观察区（`variant='orphan'`，`status='orphan_topic'`，`topic` 存裸英文 slug，`topic_new` 与 `topic` 相同；中文转人工复核），复现达标后启用（`meta.auto_activate: true` 自动写回词表并附回归样例，false 走人工队列）；taboo 词表外强制人工队列
 - 维度硬约束：抽取时维度只能取词表 key；词表外维度先查 `meta.dimension_aliases`，仍未命中则不落库，写入 `extraction_drops` 供“未决维度”面板聚合与重放
-- 停用主题（`disabled_topics`）：仍保留在 `topics` 中，存量条目继续可读、审计不隔离；抽取与 orphan 启用不再接收这些主题的新条目
+- 停用主题（主题配置 `disable: true`）：仍保留在词表映射中，存量条目继续可读、审计不隔离；抽取与 orphan 启用不再接收这些主题的新条目
 
 ## 触发分级与成本控制
 

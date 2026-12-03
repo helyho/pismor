@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { api, ApiError } from '@/api/client'
@@ -377,6 +378,7 @@ type DropSummary = {
 }
 
 const dropSummary = ref<DropSummary[]>([])
+const router = useRouter()
 
 async function loadDrops() {
   try {
@@ -400,6 +402,28 @@ function addDimensionFromDrop(row: DropSummary) {
   activeTab.value = 'taxonomy'
   taxonomyMode.value = 'form'
   message.value = `已把 ${raw} 填入新维度，请补充判定要点后校验并保存`
+}
+
+async function replayDrop(row: DropSummary) {
+  const query = `dimension_raw=${encodeURIComponent(row.dimension_raw ?? '')}&limit=1`
+  try {
+    const res = await api<{ items: Array<Record<string, any>> }>(`/extraction-drops?${query}`)
+    const item = res.items[0]
+    if (!item) return
+    await router.push({
+      path: '/entries',
+      query: {
+        dimension: String(item.dimension_raw ?? ''),
+        topic: String(item.topic_raw ?? ''),
+        summary: String(item.summary ?? ''),
+        user_source: String(item.user_source ?? ''),
+        user_id: String(item.user_id ?? ''),
+        drop: String(item.id),
+      },
+    })
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '打开补录失败')
+  }
 }
 
 async function resolveDrop(row: DropSummary) {
@@ -582,8 +606,9 @@ onMounted(loadDrops)
             <el-table-column label="最近出现" min-width="160">
               <template #default="{ row }">{{ formatDateTime(row.latest_ts) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="200">
+            <el-table-column label="操作" width="280">
               <template #default="{ row }">
+                <el-button size="small" @click="replayDrop(row)">补录</el-button>
                 <el-button size="small" @click="addDimensionFromDrop(row)">加维度</el-button>
                 <el-button size="small" @click="resolveDrop(row)">标记处理</el-button>
               </template>

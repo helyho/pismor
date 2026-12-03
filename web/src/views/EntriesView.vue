@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { Refresh, Search } from '@element-plus/icons-vue'
 
@@ -15,6 +15,7 @@ import { formatDateTime } from '@/utils/format'
 const auth = useAuthStore()
 const queryClient = useQueryClient()
 const router = useRouter()
+const route = useRoute()
 
 const page = ref(1)
 const pageSize = ref(20)
@@ -187,6 +188,31 @@ async function onEditDeleted(): Promise<void> {
 }
 
 const createVisible = ref(false)
+const createInitial = ref<{ dimension?: string; topic?: string; summary?: string } | null>(null)
+const createTarget = ref<{ user_source?: string; user_id?: string } | null>(null)
+const pendingDropId = ref<string | null>(null)
+
+function openCreate(): void {
+  createInitial.value = null
+  createTarget.value = null
+  pendingDropId.value = null
+  createVisible.value = true
+}
+
+onMounted(() => {
+  const pick = (key: string) =>
+    typeof route.query[key] === 'string' ? String(route.query[key]) : ''
+  const dimension = pick('dimension')
+  const topic = pick('topic')
+  const summary = pick('summary')
+  if (!dimension && !topic && !summary) return
+  createInitial.value = { dimension, topic, summary }
+  const userSource = pick('user_source')
+  const userId = pick('user_id')
+  if (userSource || userId) createTarget.value = { user_source: userSource, user_id: userId }
+  pendingDropId.value = pick('drop') || null
+  createVisible.value = true
+})
 
 // 新建成功：回到第一页（新条目按 updated_desc 排最前）并短暂高亮新行
 const highlightId = ref<string | null>(null)
@@ -206,6 +232,10 @@ function onCreateSaved(result: EntryCreateResult): void {
   }, 8000)
   void Promise.all([entriesQuery.refetch(), facetsQuery.refetch()])
   void queryClient.invalidateQueries({ queryKey: ['overview'] })
+  if (pendingDropId.value) {
+    void api(`/extraction-drops/${pendingDropId.value}/resolve`, { method: 'POST' }).catch(() => {})
+    pendingDropId.value = null
+  }
 }
 
 // 409 同键冲突“去编辑这条”：复用现有编辑抽屉（冲突行无用户上下文，取表单同键来源/用户）
@@ -233,7 +263,7 @@ onBeforeUnmount(() => {
         <el-button
           v-if="auth.can('memory.write')"
           type="primary"
-          @click="createVisible = true"
+          @click="openCreate"
         >
           新建记忆
         </el-button>
@@ -425,6 +455,8 @@ onBeforeUnmount(() => {
 
     <EntryCreateDialog
       v-model="createVisible"
+      :target="createTarget"
+      :initial="createInitial"
       @saved="onCreateSaved"
       @goto-edit="onCreateGotoEdit"
     />

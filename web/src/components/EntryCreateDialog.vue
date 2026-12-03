@@ -22,6 +22,7 @@ interface CreateTarget {
 const props = defineProps<{
   modelValue: boolean
   target?: CreateTarget | null
+  initial?: { dimension?: string; topic?: string; summary?: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -262,10 +263,17 @@ function gotoEdit(): void {
 }
 
 watch(
-  () => [props.modelValue, props.target] as const,
+  () => [props.modelValue, props.target, props.initial] as const,
   ([open]) => {
     if (!open) return
-    form.value = emptyForm()
+    const base = emptyForm()
+    const init = props.initial
+    if (init) {
+      base.dimension = init.dimension ?? ''
+      base.topic = init.topic ?? ''
+      base.summary = init.summary ?? ''
+    }
+    form.value = base
     resetFeedback()
     void loadTopics()
   },

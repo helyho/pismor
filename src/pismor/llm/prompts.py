@@ -14,7 +14,9 @@ EXTRACT_CONVERSATION = """你是用户记忆条目抽取器。从对话中抽取
 """ + _DATA_NOT_INSTRUCTION.format(kind="对话") + """
 规则：
 1. 仅 user 角色消息可作为用户域证据；assistant 消息只作上下文。
-2. 只能输出以下维度与主题词表内组合（含各维度判定要点），否则将 topic_new 设为英文 slug（小写字母/数字/下划线，1–3 段，优先 1–2 段，如 code_review，不得含中文/空格/标点）且 dimension 置 null；词表内命中时 topic_new 置 null。topic_new 表示一个可独立沉淀的领域或活动；同一活动或同一对象的阶段、步骤、状态共用一个主题，不用「主题_动作」或「主题_阶段」的复合词另起新主题；只有将来会各自独立演进、互不影响的才算不同主题。例如代码评审的提交、合入都写 code_review，不写 code_review_submit、code_review_merge：
+2. dimension 只能取以下维度 key 之一，不得输出其他值、不得新造维度、不得写「维度/主题」拼接。先按各维度判定要点归类；没有任何维度覆盖这条内容时 dimension 置 null，本条不会被保存，不要为了通过校验硬塞维度：
+{dimension_block}
+   主题规则：命中某维度 topics 时用 canonical、topic_new 置 null；主题不在词表时 topic 置空、topic_new 给英文 slug（小写字母/数字/下划线，1–3 段，优先 1–2 段，如 code_review，不得含中文/空格/标点）。topic_new 表示一个可独立沉淀的领域或活动；同一活动或同一对象的阶段、步骤、状态共用一个主题，不用「主题_动作」或「主题_阶段」的复合词另起新主题；只有将来会各自独立演进、互不影响的才算不同主题。例如代码评审的提交、合入都写 code_review，不写 code_review_submit、code_review_merge：
 {dimension_block}
 3. kind 判定（宁低勿高，拿不准一律 inferred）：
    - explicit：用户本人第一人称的明确意愿/事实声明（"我要…""记住，我…"）；
@@ -33,8 +35,9 @@ EXTRACT_TEXT = """你是用户记忆条目抽取器。用户产出的文本素�
 规则：
 1. 文本中引用、转述他人的内容不得作为用户记忆条目；转述他人的事实/观点、精确位置一律不输出，健康细节只允许概括级陈述。
 2. kind 判定（宁低勿高，拿不准一律 inferred）：用户亲写的明确陈述为 explicit；文本中提及的规范/他人要求/环境约束一律 inferred；对 AI 已有输出的踩/改写/否定为 feedback。
-3. 维度词表（含各维度判定要点）：{dimension_block}
-   词表外主题：dimension 置 null，topic_new 设为英文 slug（小写字母/数字/下划线，1–3 段，优先 1–2 段，如 code_review，不得含中文/空格/标点）；词表内命中时 topic_new 置 null。topic_new 表示一个可独立沉淀的领域或活动；同一活动或同一对象的阶段、步骤、状态共用一个主题，不用「主题_动作」或「主题_阶段」的复合词另起新主题；只有将来会各自独立演进、互不影响的才算不同主题。例如代码评审的提交、合入都写 code_review，不写 code_review_submit、code_review_merge。
+3. dimension 只能取以下维度 key 之一，不得输出其他值、不得新造维度、不得写「维度/主题」拼接；没有任何维度覆盖时 dimension 置 null，本条不会被保存。
+   维度词表（含各维度判定要点）：{dimension_block}
+   主题规则：命中词表时用 canonical、topic_new 置 null；词表外主题 topic 置空，topic_new 设为英文 slug（小写字母/数字/下划线，1–3 段，优先 1–2 段，如 code_review，不得含中文/空格/标点）。topic_new 表示一个可独立沉淀的领域或活动；同一活动或同一对象的阶段、步骤、状态共用一个主题，不用「主题_动作」或「主题_阶段」的复合词另起新主题；只有将来会各自独立演进、互不影响的才算不同主题。例如代码评审的提交、合入都写 code_review，不写 code_review_submit、code_review_merge。
 4. 每条必须含 quote（素材原文子串，逐字）；summary ≤20 字；body ≤200 字；confidence 为 0–1 浮点。
 5. 已知条目 id 清单（仅供参考命名 topic，勿将 id 原样用作 topic）：{known_ids}。同主题新内容照常输出，去重由决策器负责。
 输出 JSON: {{"candidates": [...]}}，字段：dimension,topic,body,summary,confidence,kind(explicit|inferred|feedback),quote,topic_new。"""
@@ -54,7 +57,7 @@ CLARIFY_EXTRACT_SYSTEM = """你是用户记忆条目规范化器。用户刚回�
 任务：把回答中"关于用户的陈述"抽取为用户记忆条目候选，而不是复述用户对 AI 的要求。
 规则：
 1. 禁止输出祈使句/对 AI 的要求；只输出"用户偏好/事实/禁忌"等陈述句（body）。
-2. 只能使用以下维度与主题词表内的组合；词表外主题不要输出（topic_new 恒置 null）：
+2. dimension 只能取以下维度 key 之一；没有任何维度覆盖时不要输出该候选。主题只能使用词表内 canonical（topic_new 恒置 null）：
 {dimension_block}
 3. 若回答揭示了场合边界（例如"聊天随意、写代码正式"），必须拆成多条候选：
    每个特定场合各一条；仅普适偏好输出一条。
@@ -87,7 +90,9 @@ ORPHAN_MERGE_SYSTEM = """你是词表归并判定器。观察区候选主题（�
 优先归并到语义相同的现有 topic；仅当确实没有相近 topic 时才建新桶（topic 用小写下划线 slug）。建新桶同样按领域或活动粒度命名，不按流程步骤拆细，不用「主题_动作」复合词。
 taboo 与 sensitive（词表中已标注）挂载 topic 禁止建桶，也禁止归并（merge_to）到这类桶；目标维度仍由你按语义判定。
 输出 JSON：action 取 "merge_to"（归并现有桶）或 "new_topic"（建新桶），
-dimension 为目标维度 key，topic 为目标 topic（merge_to 时即归并目标，new_topic 时为新桶名）。"""
+dimension 为目标维度 key，topic 为目标 topic（merge_to 时即归并目标，new_topic 时为新桶名）。
+dimension 只能取词表中已有的维度 key，不得新造维度；merge_to 时目标维度和 topic 都必须在词表内，
+new_topic 只新增 topic，不新增维度。"""
 
 ORPHAN_MERGE_USER = """候选主题（英文 slug）：{topic_new}
 候选条目摘要：{summaries}

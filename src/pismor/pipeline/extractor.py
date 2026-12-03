@@ -1,12 +1,13 @@
 """事件 → 记忆条目候选：对话/文本双模板抽取 + 指令/敏感安全防线 + 澄清回答规范化。
 
 Candidate 键固定：dimension/topic/body/summary/confidence/kind/quote/topic_new，
-orphan 候选额外带 status="orphan_topic"（dimension 占位 "orphan"）。
+观察区候选额外带 status="orphan_topic"，落库时 variant 置 "orphan"。
 
 词表硬约束（spec §7/§8）：
-- dimension 合法但 topic ∉ 该维度 topics → 非 taboo 转 orphan（topic_new 必须是英文
-  slug，topic 用 topic_new 作观察区键；中文 topic_new 转人工复核）；taboo 维度词表外
-  候选强制人工队列（force_review），不得自动建桶。
+- dimension 只能取词表 key；不在词表先查 meta.dimension_aliases，仍未命中返回
+  _drop 标记，由 runner 记未决维度，不落库。
+- 维度合法但 topic ∉ 该维度 topics → 非 taboo 进观察区（topic 用裸英文 slug；
+  中文 topic 转人工复核）；taboo 维度词表外候选强制人工队列（force_review）。
 - summary 在出口截断到 20 字（spec §5）。
 """
 import logging
@@ -82,7 +83,7 @@ def extract_clarification(answer: str, taxonomy, llm, pair_rows, *,
     out = []
     for raw in result.get("candidates", []):
         cand = _to_candidate(raw, taxonomy, max_body=max_body)
-        if not cand or cand["dimension"] == "orphan" or cand.get("status") == "orphan_topic":
+        if not cand or cand.get("_drop") or cand.get("status") == "orphan_topic":
             continue  # 澄清回答只收敛既有矛盾主题，不新建观察区桶
         if not cand.get("quote"):
             cand["quote"] = answer
@@ -101,7 +102,13 @@ def _dimension_block(taxonomy) -> str:
     黑盒发现①的修复：此前只注入 topic 列表，taxonomy 的 guidance（kind/
     维度边界判定语义）完全没进 prompt，LLM 对 kind/topic 只能靠猜。
     """
-    lines = []
+    keys = "、".join(d.key for d in taxonomy.dimensions.values())
+    aliases = (getattr(taxonomy, "meta", None) or {}).get("dimension_aliases") or {}
+    head = f"可用维度：{keys}。"
+    if aliases:
+        head += "维度别名（命中即改写）：" + "、".join(
+            f"{k}→{v}" for k, v in sorted(aliases.items())) + "。"
+    lines = [head]
     for d in taxonomy.dimensions.values():
         guidance = re.sub(r"\s+", " ", (d.guidance or "")).strip()
         if len(guidance) > 200:
@@ -122,54 +129,71 @@ def _enabled_topics(dim) -> list[str]:
     return [topic for topic in (dim.topics or []) if topic not in disabled]
 
 
+def _resolve_dimension(raw_dim, taxonomy) -> str | None:
+    """词表外维度先查 dimension_aliases；仍未命中返回 None（丢弃）。"""
+    dim = str(raw_dim or "").strip().lower()
+    if not dim:
+        return None
+    if dim in taxonomy.dimensions:
+        return dim
+    aliases = (getattr(taxonomy, "meta", None) or {}).get("dimension_aliases") or {}
+    mapped = str(aliases.get(dim) or "").strip().lower()
+    if mapped in taxonomy.dimensions:
+        logger.info("dimension alias: %s -> %s", dim, mapped)
+        return mapped
+    return None
+
+
 def _to_candidate(raw: dict, taxonomy, *, max_body: int = MAX_BODY) -> dict | None:
-    dimension = raw.get("dimension")
+    dimension_raw = str(raw.get("dimension") or "").strip()
+    dimension = _resolve_dimension(dimension_raw, taxonomy)
     topic_new = raw.get("topic_new")
     topic = str(raw.get("topic") or "").strip()
     force_review = False
     force_reason = None
-    # 1) dimension 不在词表 → orphan（禁止发明类别）
-    if not dimension or dimension not in taxonomy.dimensions:
-        if not topic_new:
-            # null 路径: topic_new 必填（LLM 未填即丢弃）；
-            # 幻觉维度路径: LLM 自认在词表内通常不填，由 原维度/主题 承接避免误丢
-            topic_new = f"{dimension}/{topic}" if dimension and topic else None
-        if not topic_new:
-            return None
-        dimension, status = "orphan", "orphan_topic"
-        topic = topic_new
-    else:
-        dim = taxonomy.dimensions[dimension]
-        # 别名归一先于白名单判定：同一语义的不同说法收敛到 canonical topic，
-        # 否则每次换措辞都会新开一行（taboo 词表禁止运行期扩充，只能靠别名收敛）。
-        try:
-            topic = normalize_topic(taxonomy, dimension, topic)
-        except ValueError:
-            pass  # 词表外 topic 由下方 orphan/taboo 路径承接（归一权威在 safety）
-        if topic in (getattr(dim, "disabled_topics", None) or []):
-            logger.info("disabled topic %s/%s ignored", dimension, topic)
-            return None
-        if topic not in (dim.topics or []):
-            # 2) 合法维度 + 词表外 topic（spec §7 禁止发明主题词）
-            if dimension == "taboo":
-                # taboo 词表禁止运行期扩充：保留维度进人工队列，不自动建桶
-                topic = topic or (topic_new or "unclassified")
-                topic_new = None  # 非 orphan 行不得带 topic_new（审计字段互斥）
-                status = None
-                force_review = True
-                force_reason = "taboo_orphan"
-            else:
-                topic_new = topic_new or (f"{dimension}/{topic}" if topic else None)
-                if not topic_new:
-                    return None
-                dimension, status = "orphan", "orphan_topic"
-                topic = topic_new  # 观察区键用 topic_new（同主题复现复用一行）
+    status = None
+    variant = None
+    # 1) 维度不在词表：不落库，交给 runner 记未决维度
+    if dimension is None:
+        return {
+            "_drop": True,
+            "dimension_raw": dimension_raw[:64],
+            "topic_raw": (topic or str(topic_new or ""))[:128],
+            "summary": str(raw.get("summary") or "")[:20],
+            "reason": "dimension_uncovered",
+        }
+    dim = taxonomy.dimensions[dimension]
+    # 别名归一先于白名单判定：同一语义的不同说法收敛到 canonical topic，
+    # 否则每次换措辞都会新开一行（taboo 词表禁止运行期扩充，只能靠别名收敛）。
+    try:
+        topic = normalize_topic(taxonomy, dimension, topic)
+    except ValueError:
+        pass  # 词表外 topic 由下方 orphan/taboo 路径承接（归一权威在 safety）
+    if topic in (getattr(dim, "disabled_topics", None) or []):
+        logger.info("disabled topic %s/%s ignored", dimension, topic)
+        return None
+    if topic not in (dim.topics or []):
+        # 2) 合法维度 + 词表外 topic（spec §7 禁止发明主题词）
+        if dimension == "taboo":
+            # taboo 词表禁止运行期扩充：保留维度进人工队列，不自动建桶
+            topic = topic or (str(topic_new or "") or "unclassified")
+            topic_new = None  # 非 orphan 行不得带 topic_new（审计字段互斥）
+            force_review = True
+            force_reason = "taboo_orphan"
         else:
-            status, topic_new = None, None
-    # 观察区键必须是英文 slug；LLM 仍输出中文时转人工复核，由复核台归一后再进观察区。
-    if dimension == "orphan" and not is_topic_slug(topic_new):
-        force_review = True
-        force_reason = "orphan_slug"
+            bare = str(topic_new or "").strip() or topic
+            if not bare:
+                return None
+            topic = bare
+            topic_new = bare
+            status = "orphan_topic"
+            variant = "orphan"
+            # 观察区主题必须是英文 slug；中文转人工归一后再进观察区。
+            if not is_topic_slug(topic_new):
+                force_review = True
+                force_reason = "orphan_slug"
+    else:
+        topic_new = None
     body = str(raw.get("body") or "")
     quote = str(raw.get("quote") or "")
     summary = str(raw.get("summary") or "")
@@ -198,6 +222,8 @@ def _to_candidate(raw: dict, taxonomy, *, max_body: int = MAX_BODY) -> dict | No
     }
     if status:
         cand["status"] = status
+    if variant:
+        cand["variant"] = variant
     if force_review:
         cand["force_review"] = True
         cand["force_reason"] = force_reason

@@ -14,6 +14,9 @@ def _mark_review(c, code, **ctx):
 def gate(candidates, *, auto_min=0.85, review_min=0.6, inferred_cap=0.8):
     auto, review, dropped = [], [], []
     for c in candidates:
+        if c.get("_drop"):
+            dropped.append(c)
+            continue
         if c.get("force_review"):
             code = (review_reason.GATE_ORPHAN_SLUG
                     if c.get("force_reason") == "orphan_slug"
@@ -27,7 +30,7 @@ def gate(candidates, *, auto_min=0.85, review_min=0.6, inferred_cap=0.8):
         if c["confidence"] >= auto_min and c.get("kind") == "explicit":
             auto.append(c)
         elif c["confidence"] >= review_min:
-            if c.get("dimension") == "orphan":
+            if c.get("status") == "orphan_topic":
                 code = review_reason.GATE_ORPHAN
             elif inferred:
                 code = review_reason.GATE_INFERRED

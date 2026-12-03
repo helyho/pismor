@@ -30,7 +30,7 @@ from pismor.core.lifecycle import IllegalTransition, check_transition
 from pismor.llm.embedder import EmbedUnavailable, l2_normalize
 from pismor.pipeline import conflict
 from pismor.core.keys import (
-    VARIANT_CONFLICT, VARIANT_NORMAL, VARIANT_SNAPSHOT, VARIANT_TRACE,
+    VARIANT_CONFLICT, VARIANT_NORMAL, VARIANT_ORPHAN, VARIANT_SNAPSHOT, VARIANT_TRACE,
     new_id,
 )
 
@@ -157,13 +157,13 @@ def _apply_one(conn, us, uid, action, origin_type, origin_ref, now, vectors,
     raise ValueError(f"unknown op: {op}")
 
 
-def _fetch_row(conn, us, uid, key):
-    """按 (dimension,topic) 取规范行；variant 行只能按 id 访问。"""
+def _fetch_row(conn, us, uid, key, *, variant=VARIANT_NORMAL):
+    """按 (dimension,topic) 取指定形态行；默认规范行。"""
     d, t = key
     return conn.execute(
         "SELECT * FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
         " AND variant=?",
-        (us, uid, d, t, VARIANT_NORMAL)).fetchone()
+        (us, uid, d, t, variant)).fetchone()
 
 
 def _find_taboo(conn, us, uid, c):
@@ -503,14 +503,15 @@ def _noop(conn, us, uid, target, now) -> bool:
 
 
 def _orphan(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
-    # 观察区键 = topic_new（词表外主题描述）：同用户同 topic_new 复用一行做 reinforce；
-    # 空 topic_new 不合并（否则不同主题被压成一行，启用门槛永不满足，I-1）。
-    topic_new = (c.get("topic_new") or c.get("topic") or "").strip()
-    if not topic_new:
-        logger.warning("drop orphan candidate without topic_new: %s", c.get("body"))
+    # 观察区键 = (dimension, topic)：同用户同维度同裸主题复用一行做 reinforce；
+    # 维度保证在词表内，主题为词表外英文 slug。
+    dimension = str(c.get("dimension") or "").strip()
+    topic = str(c.get("topic") or c.get("topic_new") or "").strip()
+    if not dimension or not topic:
+        logger.warning("drop orphan candidate without dimension/topic: %s", c.get("body"))
         return False
-    key = ("orphan", topic_new)
-    old = _fetch_row(conn, us, uid, key)
+    key = (dimension, topic)
+    old = _fetch_row(conn, us, uid, key, variant=VARIANT_ORPHAN)
     if old is not None:
         # 同主题 orphan 复现：计数 +1、刷新最近命中（30 天窗口依据）。
         # 同键 pending_review（复核档）只累加，不改状态；其他状态处保守处理，避免撞唯一键。
@@ -519,9 +520,10 @@ def _orphan(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
             " last_reinforced_at=?, last_seen_at=? WHERE id=?",
             (now, now, old["id"]))
         return True
-    entry_id = _insert_entry(conn, us, uid, {**c, "topic": topic_new, "topic_new": topic_new},
+    entry_id = _insert_entry(conn, us, uid, c,
                              status="orphan_topic", now=now,
                              origin_type=origin_type, origin_ref=origin_ref,
+                             variant=VARIANT_ORPHAN, variant_seq=0,
                              last_seen_at=now)
     if entry_id:
         # 观察区转正（日批/人工）后要能被向量召回；先写向量，转正时无需重嵌

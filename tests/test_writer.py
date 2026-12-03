@@ -37,9 +37,9 @@ def noop_action(dimension, topic):
 
 
 def orphan_action():
-    c = full_cand("orphan", "种植多肉")
+    c = full_cand("preference", "succulents")
     c["status"] = "orphan_topic"
-    c["topic_new"] = "用户谈多肉植物养护"
+    c["topic_new"] = "succulents"
     return {"op": "ORPHAN", "candidate": c}
 
 
@@ -257,7 +257,7 @@ def test_orphan_goes_pending(conn, embedder_stub):
     apply_actions(conn, "w", "u", [orphan_action()], embedder_stub, "text", "e1", NOW)
     row = conn.execute("SELECT status, topic, topic_new FROM entries").fetchone()
     assert row["status"] == "orphan_topic" and row["topic_new"]
-    assert row["topic"] == row["topic_new"] == "用户谈多肉植物养护"  # 观察区键用 topic_new
+    assert row["topic"] == row["topic_new"] == "succulents"  # 观察区键用裸主题
 
 
 def test_orphan_recur_reinforces(conn, embedder_stub):
@@ -413,24 +413,24 @@ def test_normal_update_does_not_revive_opponent(conn):
 
 
 def test_orphan_key_uses_topic_new_and_empty_not_merged(conn):
-    # I-1：空 topic 的不同 topic_new 各自成行，不压成 orphan_；同 topic_new 复用强化
-    def orphan(topic_new, body="候选"):
-        c = full_cand("orphan", "", body=body)
+    # I-1：不同 topic 各自成行，不压成 orphan_；同 topic 复用强化
+    def orphan(topic, body="候选"):
+        c = full_cand("preference", topic, body=body)
         c["status"] = "orphan_topic"
-        c["topic_new"] = topic_new
+        c["topic_new"] = topic
         return {"op": "ORPHAN", "candidate": c}
     class E:
         def embed(self, texts):
             return [[0.1] * 4 for _ in texts]
-    apply_actions(conn, "w", "u", [orphan("多肉养护"), orphan("茶叶品鉴"), orphan("小说创作")],
+    apply_actions(conn, "w", "u", [orphan("succulents"), orphan("tea"), orphan("novel")],
                   E(), "text", "e1", NOW)
     rows = conn.execute("SELECT topic, topic_new FROM entries ORDER BY topic").fetchall()
     assert len(rows) == 3
-    assert {r["topic"] for r in rows} == {"多肉养护", "茶叶品鉴", "小说创作"}
+    assert {r["topic"] for r in rows} == {"succulents", "tea", "novel"}
     assert all(r["topic"] == r["topic_new"] for r in rows)
-    # 同 topic_new 复现 → 同键 +1，不插新行
-    apply_actions(conn, "w", "u", [orphan("多肉养护", "又聊多肉")], E(), "text", "e2", NOW)
-    row = conn.execute("SELECT reinforcements FROM entries WHERE topic='多肉养护'").fetchone()
+    # 同 topic 复现 → 同键 +1，不插新行
+    apply_actions(conn, "w", "u", [orphan("succulents", "又聊多肉")], E(), "text", "e2", NOW)
+    row = conn.execute("SELECT reinforcements FROM entries WHERE topic='succulents'").fetchone()
     assert conn.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 3
     assert row["reinforcements"] == 1
 
@@ -638,11 +638,11 @@ def test_orphan_recurrence_updates_last_seen(conn, embedder_stub):
 def test_orphan_recurrence_updates_last_seen_on_pending(conn, embedder_stub):
     """同键复核候选占着 normal 槽位：复现只累加，不把 pending 改回观察区。"""
     conn.execute(
-        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,"
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,confidence,"
         "status,body,summary,created_at,updated_at,last_reinforced_at,topic_new,"
-        "reinforcements) VALUES ('w','u','orphan','用户谈多肉植物养护','pending_x',"
+        "reinforcements) VALUES ('w','u','preference','succulents','pending_x','orphan',"
         "0.9,'pending_review','候选','候选','2026-01-01','2026-01-01','2026-01-01',"
-        "'用户谈多肉植物养护',0)")
+        "'succulents',0)")
     conn.commit()
     apply_actions(conn, "w", "u", [orphan_action()], embedder_stub, "text", "e2", NOW)
     rows = conn.execute("SELECT * FROM entries").fetchall()

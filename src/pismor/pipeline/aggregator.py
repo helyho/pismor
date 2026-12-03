@@ -81,7 +81,8 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
     """
     stats = {"activated": 0, "merged": 0, "decayed": 0, "archived": 0,
              "dropped_review": 0, "expired_clarifications": 0, "dropped_orphan": 0,
-             "merge_tasks": 0, "aliases_added": 0}
+             "merge_tasks": 0, "aliases_added": 0,
+             "orphan_backlog": 0, "drops_total": 0, "drops_by_dimension": {}}
     appends: list[dict] = []
     plans, drop_plans = _collect_orphan_plans(conn, taxonomy, now)
     _judge_orphan_plans(llm, taxonomy, plans, auto_activate=auto_activate,
@@ -100,6 +101,15 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
     except Exception:
         revert_taxonomy_edits(taxonomy, appends)
         raise
+    stats["orphan_backlog"] = conn.execute(
+        f"SELECT COUNT(*) c FROM entries WHERE {_ALIVE}"
+        " AND status='orphan_topic' AND variant='orphan'").fetchone()["c"]
+    drops = conn.execute(
+        "SELECT dimension_raw, COUNT(*) c FROM extraction_drops"
+        " WHERE replayed_at IS NULL AND julianday(ts) >= julianday(?) - 30"
+        " GROUP BY dimension_raw", (now,)).fetchall()
+    stats["drops_by_dimension"] = {r["dimension_raw"] or "": r["c"] for r in drops}
+    stats["drops_total"] = sum(stats["drops_by_dimension"].values())
     new_taxonomy = flush_taxonomy_edits(
         taxonomy,
         appends,
@@ -112,31 +122,31 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
 
 
 def _fetch_groups(conn, now):
-    """观察区分组（按用户隔离）：累计命中 >=3 且最近 30 天有命中 → 启用判定；
+    """观察区分组（按用户+维度+主题隔离）：累计命中 >=3 且最近 30 天有命中 → 启用判定；
     最近 30 天零命中 → 该用户整组废弃；其余保留等复现。
 
     命中数按 1 + reinforcements 累计：同主题复现被 _orphan 合并进同一行，行数恒为 1，
     按行数计永远达不到门槛。
     """
     rows = conn.execute(
-        "SELECT user_source, user_id, topic_new,"
+        "SELECT user_source, user_id, dimension, topic,"
         " SUM(1 + reinforcements) AS hits,"
         " MAX(CASE WHEN julianday(COALESCE(last_seen_at, created_at))"
         "          >= julianday(?) - 30 THEN 1 ELSE 0 END) AS recent"
-        f" FROM entries WHERE {_ALIVE} AND status='orphan_topic' AND topic_new IS NOT NULL"
-        " GROUP BY user_source, user_id, topic_new", (now,)).fetchall()
-    activate = [(r["user_source"], r["user_id"], r["topic_new"])
+        f" FROM entries WHERE {_ALIVE} AND status='orphan_topic' AND variant='orphan'"
+        " GROUP BY user_source, user_id, dimension, topic", (now,)).fetchall()
+    activate = [(r["user_source"], r["user_id"], r["dimension"], r["topic"])
                 for r in rows if r["hits"] >= 3 and r["recent"] == 1]
-    drop = [(r["user_source"], r["user_id"], r["topic_new"])
+    drop = [(r["user_source"], r["user_id"], r["dimension"], r["topic"])
             for r in rows if r["recent"] == 0]
     return activate, drop
 
 
-def _group_rows(conn, user_source, user_id, topic_new):
+def _group_rows(conn, user_source, user_id, dimension, topic):
     return conn.execute(
         f"SELECT * FROM entries WHERE {_ALIVE} AND status='orphan_topic'"
-        " AND user_source=? AND user_id=? AND topic_new=?",
-        (user_source, user_id, topic_new)).fetchall()
+        " AND variant='orphan' AND user_source=? AND user_id=? AND dimension=? AND topic=?",
+        (user_source, user_id, dimension, topic)).fetchall()
 
 
 def _dimension_block(taxonomy, extra_new: dict[str, set[str]] | None = None) -> str:
@@ -156,24 +166,25 @@ def _dimension_block(taxonomy, extra_new: dict[str, set[str]] | None = None) -> 
 def _collect_orphan_plans(conn, taxonomy, now):
     """阶段1（只读）：观察区分组收集处置计划，不写库不调 LLM。
 
-    返回 (plans, drop_plans)。plans 每项 {"topic_new", "rows", ...} 进 LLM 判定
+    返回 (plans, drop_plans)。plans 每项 {"dimension", "topic", "rows", ...} 进 LLM 判定
     （taboo 组标 taboo_queue，直接进人工队列不判定）；drop_plans 是窗口零复现组。
     """
     activate_groups, drop_groups = _fetch_groups(conn, now)
     drop_plans = []
-    for user_source, user_id, topic_new in drop_groups:
-        rows = _group_rows(conn, user_source, user_id, topic_new)
-        drop_plans.append({"topic_new": topic_new, "rows": rows,
+    for user_source, user_id, dimension, topic in drop_groups:
+        rows = _group_rows(conn, user_source, user_id, dimension, topic)
+        drop_plans.append({"dimension": dimension, "topic": topic, "rows": rows,
                            "taboo": any(r["dimension"] == "taboo" for r in rows)})
     plans = []
-    for user_source, user_id, topic_new in activate_groups:
-        rows = _group_rows(conn, user_source, user_id, topic_new)
+    for user_source, user_id, dimension, topic in activate_groups:
+        rows = _group_rows(conn, user_source, user_id, dimension, topic)
         if any(r["dimension"] == "taboo" for r in rows):
-            plans.append({"topic_new": topic_new, "rows": rows, "taboo_queue": True})
+            plans.append({"dimension": dimension, "topic": topic, "rows": rows,
+                          "taboo_queue": True})
             continue
         if _already_queued(conn, rows):
             continue  # 条目状态没变且已进人工队列：不重复判定、不重复堆审计行
-        plans.append({"topic_new": topic_new, "rows": rows,
+        plans.append({"dimension": dimension, "topic": topic, "rows": rows,
                       "summaries": "；".join(f"{r['summary']}" for r in rows[:5])})
     return plans, drop_plans
 
@@ -192,7 +203,7 @@ def _judge_orphan_plans(llm, taxonomy, plans, *, auto_activate=False,
             continue
         p["decision"] = llm.chat_json(
             ORPHAN_MERGE_SYSTEM,
-            ORPHAN_MERGE_USER.format(topic_new=p["topic_new"], summaries=p["summaries"],
+            ORPHAN_MERGE_USER.format(topic_new=p["topic"], summaries=p["summaries"],
                                      dimension_block=_dimension_block(taxonomy, seen_new)),
             _MERGE_SCHEMA)
         decision = p["decision"]
@@ -235,7 +246,7 @@ def _expand_aliases(llm, taxonomy, plan, dim_key, topic, seen_new, seen_aliases)
             EXPAND_ALIAS_USER.format(
                 dimension=dim_key, name=dim.name, guidance=guidance,
                 topic=topic,
-                topic_new=_bare_topic(plan["topic_new"], taxonomy),
+                topic_new=plan["topic"],
                 summaries=plan.get("summaries") or "",
                 topics=", ".join(dim.topics or []),
                 aliases=", ".join(f"{a}→{c}" for a, c in sorted(aliases_now.items())),
@@ -256,20 +267,20 @@ def _apply_orphan_plans(conn, taxonomy, auto_activate, now, stats, appends,
     for p in drop_plans:
         if p["taboo"]:
             _queue_audit(conn, p["rows"], now,
-                         note=f"taboo_orphan_expired: {p['topic_new']}")
+                         note=f"taboo_orphan_expired: {p['topic']}")
             continue  # taboo 词表外候选禁自动处置（不废弃、不建桶）
         _physically_drop(conn, p["rows"], require_statuses=("orphan_topic",))
         stats["dropped_orphan"] += len(p["rows"])
     for p in plans:
         if p.get("taboo_queue"):
-            _queue_audit(conn, p["rows"], now, note=f"taboo_orphan: {p['topic_new']}")
+            _queue_audit(conn, p["rows"], now, note=f"taboo_orphan: {p['topic']}")
             continue
         _apply_orphan_decision(conn, taxonomy, auto_activate, now, stats, appends, p)
 
 
 def _apply_orphan_decision(conn, taxonomy, auto_activate, now, stats, appends, plan):
     """单组判定应用：校验链（I1 修复）→ 白名单/sensitive/taboo 禁自动 → re-key 转正。"""
-    rows, decision, topic_new = plan["rows"], plan["decision"], plan["topic_new"]
+    rows, decision, source_topic = plan["rows"], plan["decision"], plan["topic"]
     action = decision.get("action") or ""
     is_merge = action == "merge_to" or action.startswith("merge_to:")  # 兼容 merge_to:<topic> 字面格式
     is_new = action == "new_topic"
@@ -298,20 +309,18 @@ def _apply_orphan_decision(conn, taxonomy, auto_activate, now, stats, appends, p
         if not auto_activate:
             _queue_audit(conn, rows, now, note=f"new_topic_queued: {dim}/{topic}")
             return
-        append = _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends,
+        append = _stage_taxonomy(taxonomy, dim, topic, source_topic, rows, appends,
                                  plan.get("aliases"))
         stats["aliases_added"] += len(append.get("aliases") or {})
     n = _rekey(conn, rows, dim, topic, now)
     stats["activated"] += n
     if is_merge:
         stats["merged"] += n
-        if n:
-            bare = _bare_topic(topic_new, taxonomy)
-            if _alias_worthy(bare):
-                alias_edit = plan_topic_alias(taxonomy, dim, bare, topic)
-                if alias_edit is not None:
-                    appends.append(alias_edit)
-                    stats["aliases_added"] += len(alias_edit["aliases"])
+        if n and _alias_worthy(source_topic):
+            alias_edit = plan_topic_alias(taxonomy, dim, source_topic, topic)
+            if alias_edit is not None:
+                appends.append(alias_edit)
+                stats["aliases_added"] += len(alias_edit["aliases"])
 
 
 def _topic_is_sensitive(dim, topic):
@@ -338,8 +347,8 @@ def _rekey(conn, rows, dim, topic, now):
                     conn, [r], now, note=f"illegal_transition: {r['status']}->active")
                 continue
         conn.execute(
-            "UPDATE entries SET dimension=?, topic=?, status='active', topic_new=NULL,"
-            " updated_at=? WHERE id=?",
+            "UPDATE entries SET dimension=?, topic=?, variant='normal', variant_seq=0,"
+            " status='active', topic_new=NULL, updated_at=? WHERE id=?",
             (dim, topic, now, r["id"]))
         activated += 1
     return activated
@@ -396,15 +405,7 @@ def _alias_worthy(text: str) -> bool:
     return any("\u4e00" <= ch <= "\u9fff" for ch in text or "")
 
 
-def _bare_topic(topic_new: str, taxonomy) -> str:
-    """topic_new 形如 "<dim>/<裸主题>"；仅首段是已知维度时剥前缀，否则整串当别名。"""
-    head, sep, tail = (topic_new or "").partition("/")
-    if sep and head in taxonomy.dimensions and tail:
-        return tail
-    return topic_new or ""
-
-
-def _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends, extra_aliases=()):
+def _stage_taxonomy(taxonomy, dim, topic, source_topic, rows, appends, extra_aliases=()):
     """内存词表立即追加（同轮后续组要能 merge 到新 topic）；yaml 落盘交给 flush_taxonomy_edits。
 
     裸主题别名先写，LLM 扩写项随后逐条过同一守卫（只增不改 → 重复项自动跳过）。
@@ -420,7 +421,7 @@ def _stage_taxonomy(taxonomy, dim, topic, topic_new, rows, appends, extra_aliase
                  "expect": {"dimension": dim, "topic": topic, "kind": "inferred"}},
     }
     alias_map = {}
-    bare = _bare_topic(topic_new, taxonomy)
+    bare = source_topic
     bare_edit = plan_topic_alias(taxonomy, dim, bare, topic) if _alias_worthy(bare) else None
     if bare_edit is not None:
         alias_map.update(bare_edit["aliases"])

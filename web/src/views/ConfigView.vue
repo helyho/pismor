@@ -368,7 +368,51 @@ function onTabChange(name: string | number): void {
   if (name === 'history') void loadBackups()
 }
 
+type DropSummary = {
+  dimension_raw: string | null
+  reason: string
+  count: number
+  first_ts: string
+  latest_ts: string
+}
+
+const dropSummary = ref<DropSummary[]>([])
+
+async function loadDrops() {
+  try {
+    const res = await api<{ items: DropSummary[] }>('/extraction-drops/summary')
+    dropSummary.value = res.items
+  } catch {
+    dropSummary.value = []
+  }
+}
+
+async function resolveDrop(row: DropSummary) {
+  try {
+    const query = `dimension_raw=${encodeURIComponent(row.dimension_raw ?? '')}&limit=50`
+    const res = await api<{ items: Array<Record<string, any>> }>(`/extraction-drops?${query}`)
+    if (!res.items.length) {
+      dropSummary.value = dropSummary.value.filter((item) => item !== row)
+      return
+    }
+    await ElMessageBox.confirm(
+      `将「${row.dimension_raw || '（空）'}」的 ${res.items.length} 条未决记录标记为已处理？`,
+      '未决维度',
+      { type: 'warning' },
+    )
+    for (const item of res.items) {
+      await api(`/extraction-drops/${item.id}/resolve`, { method: 'POST' })
+    }
+    ElMessage.success('已标记处理')
+    await loadDrops()
+  } catch (err) {
+    if (err === 'cancel' || err === 'close') return
+    ElMessage.error(err instanceof Error ? err.message : '操作失败')
+  }
+}
+
 onMounted(refreshAll)
+onMounted(loadDrops)
 </script>
 
 <template>
@@ -508,6 +552,29 @@ onMounted(refreshAll)
             <el-button size="small" type="primary" :loading="saving" @click="saveTaxonomy">保存</el-button>
           </div>
         </div>
+
+        <el-card shadow="never" class="config-card">
+          <template #header>
+            <div class="drops-header">
+              <span>未决维度</span>
+              <el-button size="small" plain @click="loadDrops">刷新</el-button>
+            </div>
+          </template>
+          <el-table v-if="dropSummary.length" :data="dropSummary" size="small">
+            <el-table-column prop="dimension_raw" label="模型给的维度" min-width="140" />
+            <el-table-column prop="reason" label="原因" width="180" />
+            <el-table-column prop="count" label="数量" width="80" />
+            <el-table-column label="最近出现" min-width="160">
+              <template #default="{ row }">{{ formatDateTime(row.latest_ts) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="120">
+              <template #default="{ row }">
+                <el-button size="small" @click="resolveDrop(row)">标记处理</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p v-else class="drops-empty">当前没有未决维度。</p>
+        </el-card>
 
         <template v-if="taxonomyMode === 'form'">
           <el-card shadow="never" class="config-card">
@@ -813,5 +880,14 @@ onMounted(refreshAll)
 }
 .dimension-flag.is-warning {
   color: var(--el-color-warning);
+}
+.drops-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.drops-empty {
+  margin: 0;
+  color: var(--el-text-color-secondary);
 }
 </style>

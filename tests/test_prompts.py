@@ -126,7 +126,7 @@ def test_text_prompt_symmetric_with_conversation(taxonomy):
     assert "见 user 消息" in system
     # 与对话模板对称的规则
     assert "topic_new 设为英文 slug" in system
-    assert "weekend_hiking" in system
+    assert "code_review" in system
     assert "素材原文子串，逐字" in system
     assert "summary ≤20 字" in system and "body ≤200 字" in system
     assert "健康细节只允许概括级陈述" in system

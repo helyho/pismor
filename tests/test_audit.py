@@ -170,7 +170,7 @@ def test_status_consistency_illegal_combos(conn, taxonomy):
     # 非法组合全列：每行恰好触发一条 status_consistency（字段补全避免跨规则噪声）
     seed_entry(conn, uid="r1", status="degraded")  # degraded 缺 degraded_reason
     seed_entry(conn, uid="r2", variant="conflict", status="archived")  # archived 缺 archived_at
-    seed_entry(conn, uid="r3", dimension="orphan", topic="多肉",
+    seed_entry(conn, uid="r3", dimension="orphan", topic="多肉", variant="orphan",
                status="orphan_topic", kind="inferred")  # orphan 缺 topic_new
     seed_entry(conn, uid="r4", degraded_reason="stale")  # active 残留 degraded_reason
     seed_entry(conn, uid="r5", status="active", topic_new="词表外主题")  # topic_new 越界
@@ -288,3 +288,14 @@ def test_flag_violations_writes_review_reason(conn, taxonomy):
     ).fetchone()
     assert row["review_reason_code"] == "audit:instruction_pattern"
     assert row["review_reason"] == "审计命中：正文包含指令模式"
+
+
+def test_orphan_shape_flags_vocab_mismatch(conn, taxonomy):
+    seed_entry(conn, uid="o1", dimension="preference", topic="style",
+               variant="orphan", status="orphan_topic", topic_new="style")
+    seed_entry(conn, uid="o2", dimension="interest", topic="hiking",
+               variant="orphan", status="orphan_topic", topic_new="hiking")
+    out = run_audit(conn, taxonomy)
+    details = [v["detail"] for v in out if v["rule"] == "orphan_shape"]
+    assert any("主题已在词表" in d for d in details)
+    assert any("维度不在词表" in d for d in details)

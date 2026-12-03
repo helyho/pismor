@@ -73,6 +73,14 @@ const statusLabels: Record<string, string> = {
   archived: '归档',
 }
 
+const variantLabels: Record<string, string> = {
+  normal: '规范',
+  orphan: '观察区形态',
+  conflict: '冲突',
+  trace: '轨迹',
+  snapshot: '快照',
+}
+
 const statusClasses: Record<string, string> = {
   pending_review: 'is-pending',
   orphan_topic: 'is-orphan',
@@ -356,7 +364,7 @@ onBeforeUnmount(() => {
           </template>
         </el-table-column>
         <el-table-column label="形态" width="110">
-          <template #default="{ row }">{{ row.variant }} #{{ row.variant_seq }}</template>
+          <template #default="{ row }">{{ variantLabels[row.variant] ?? row.variant }} #{{ row.variant_seq }}</template>
         </el-table-column>
         <el-table-column prop="summary" label="摘要" min-width="260" show-overflow-tooltip />
         <el-table-column label="状态" width="90">

@@ -364,12 +364,11 @@ def check_entry_edit(
     )
     errors.extend(fe.message for fe in content_errors)
     codes.extend(fe.code for fe in content_errors)
-    # 观察区存量行（dimension='orphan'）不在词表里，原地改正文时必须跳过
-    # 维度校验；要改主题就同时改成 active 并归入词表维度。
+    # 观察区行（variant='orphan'）原地改正文时跳过主题白名单；要改主题就同时改成 active。
     retaining_orphan = (
-        row["dimension"] == "orphan"
+        row["variant"] == writer.VARIANT_ORPHAN
         and status == "orphan_topic"
-        and new_dimension == "orphan"
+        and new_dimension == row["dimension"]
     )
     if retaining_orphan:
         topic_errors, topic_warnings = [], []
@@ -378,8 +377,12 @@ def check_entry_edit(
                 "topic", "orphan_topic_topic_change",
                 "观察区条目不能直接改主题；请改为启用并归入词表维度"))
     else:
+        # 观察区转正式形态时键必须过白名单，避免只改状态就绕过词表。
+        allow_foreign = not key_changed and not (
+            row["variant"] == writer.VARIANT_ORPHAN
+            and status in ("active", "degraded"))
         new_topic, topic_errors, topic_warnings = check_taxonomy(
-            taxonomy, new_dimension, new_topic, allow_foreign=not key_changed,
+            taxonomy, new_dimension, new_topic, allow_foreign=allow_foreign,
         )
     errors.extend(fe.message for fe in topic_errors)
     codes.extend(fe.code for fe in topic_errors)
@@ -541,10 +544,9 @@ def apply_entry_edit(
     reason = (degraded_reason or "").strip() or None
     key_changed = (new_dimension, new_topic) != (row["dimension"], row["topic"])
     if status == "archived" and variant in (
-        writer.VARIANT_NORMAL, writer.VARIANT_SNAPSHOT,
+        writer.VARIANT_NORMAL, writer.VARIANT_SNAPSHOT, writer.VARIANT_ORPHAN,
     ):
-        # 归档必为 trace：normal 让出唯一槽位；snapshot 也必须离开 pending 形态，
-        # 否则触发 trg_entries_combo（normal 不得 archived / snapshot 必 pending）。
+        # 归档必为 trace：normal 让出唯一槽位；snapshot 离开 pending；orphan 离开观察区。
         variant = writer.VARIANT_TRACE
         variant_seq = writer._next_variant_seq(
             conn, user_source, user_id, new_dimension, new_topic, variant)
@@ -553,10 +555,18 @@ def apply_entry_edit(
         # 归档统一为 trace 形态：编辑恢复时改回规范行，否则触发
         # trg_entries_combo（trace 必 archived）；同键已有 normal 行时
         # check_entry_edit 已用 conflicts 拦下（ok=False），不会撞唯一键。
-        variant, variant_seq = writer.VARIANT_NORMAL, 0
+        variant, variant_seq = (
+            (writer.VARIANT_ORPHAN, 0) if status == "orphan_topic"
+            else (writer.VARIANT_NORMAL, 0))
     elif status != "pending_review" and variant == writer.VARIANT_SNAPSHOT:
         # 快照离开复核队列必须先归一回规范行，否则违反 snapshot→pending 约束。
         variant, variant_seq = writer.VARIANT_NORMAL, 0
+    elif variant == writer.VARIANT_ORPHAN and status in ("active", "degraded"):
+        # 手动转正：形态必须一起离开观察区，否则触发器拒绝组合。
+        variant, variant_seq = writer.VARIANT_NORMAL, 0
+    elif variant == writer.VARIANT_NORMAL and status == "orphan_topic":
+        # 普通行手工设观察区：形态同步改 orphan，保留 topic_new。
+        variant, variant_seq = writer.VARIANT_ORPHAN, 0
     if key_changed and variant != writer.VARIANT_NORMAL:
         # 目标键可能已有同形态同序号：主行先按目标 MAX+1 重排，兄弟行随后跟随
         variant_seq = writer._next_variant_seq(

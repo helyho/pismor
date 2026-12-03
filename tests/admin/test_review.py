@@ -621,10 +621,11 @@ def _add_audit_pending(conn, entry_id, note, *, ts=VERSION, version=VERSION):
 def _insert_orphan(conn, *, topic="newtopic", note="taboo_orphan: taboo/newtopic",
                    updated_at=VERSION):
     entry_id = _insert_entry(
-        conn, dimension="orphan", topic=topic, status="orphan_topic",
-        summary="orphan summary", body="orphan body", updated_at=updated_at)
+        conn, dimension="preference", topic=topic, status="orphan_topic",
+        variant="orphan", summary="orphan summary", body="orphan body",
+        updated_at=updated_at)
     conn.execute("UPDATE entries SET topic_new=? WHERE id=?",
-                 (f"orphan/{topic}", entry_id))
+                 (topic, entry_id))
     conn.commit()
     _add_audit_pending(conn, entry_id, note, version=updated_at)
     return entry_id
@@ -742,3 +743,23 @@ def test_public_review_queue_excludes_orphan_audit_pending(tmp_path):
     with closing(get_conn(db_path)) as conn:
         _insert_orphan(conn)
     assert client.get("/review/queue").json()["items"] == []
+
+
+def test_extraction_drops_summary_and_resolve(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        conn.execute(
+            "INSERT INTO extraction_drops(ts,user_source,user_id,dimension_raw,"
+            "topic_raw,summary,reason,origin_type,origin_ref)"
+            " VALUES ('2026-12-10T00:00:00+00:00','webchat','u1','social','friends',"
+            "'朋友在深圳','dimension_uncovered','conversation','s1:1')")
+        conn.commit()
+        drop_id = conn.execute("SELECT id FROM extraction_drops").fetchone()[0]
+    summary = client.get("/admin/api/extraction-drops/summary").json()
+    assert summary["items"][0]["dimension_raw"] == "social"
+    assert summary["items"][0]["count"] == 1
+    rows = client.get("/admin/api/extraction-drops").json()["items"]
+    assert rows[0]["id"] == drop_id
+    res = client.post(f"/admin/api/extraction-drops/{drop_id}/resolve")
+    assert res.status_code == 200
+    assert client.get("/admin/api/extraction-drops").json()["items"] == []

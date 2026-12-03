@@ -179,6 +179,14 @@ const statusLabels: Record<string, string> = {
   archived: '归档',
 }
 
+const variantLabels: Record<string, string> = {
+  normal: '规范',
+  orphan: '观察区形态',
+  conflict: '冲突',
+  trace: '轨迹',
+  snapshot: '快照',
+}
+
 const decisionLabels: Record<ReviewDecision, string> = {
   confirm: '确认保留',
   remove: '移除',
@@ -566,7 +574,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           >
             <div class="queue-item-head">
               <el-tag size="small">{{ item.dimension }}</el-tag>
-              <el-tag size="small" type="info">{{ item.variant }}</el-tag>
+              <el-tag size="small" type="info">{{ variantLabels[item.variant] ?? item.variant }}</el-tag>
             </div>
             <div class="user-cell queue-user-cell">
               <span class="source">{{ item.user_source }}</span>
@@ -672,7 +680,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             </div>
             <div class="meta-item">
               <span class="meta-label">形态</span>
-              <span class="meta-value">{{ detail.entry.variant }}</span>
+              <span class="meta-value">{{ variantLabels[detail.entry.variant] ?? detail.entry.variant }}</span>
             </div>
             <div class="meta-item">
               <span class="meta-label">形态序号</span>

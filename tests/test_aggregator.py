@@ -44,18 +44,20 @@ class FakeLLM:
 
 
 def _entry(conn, *, us="w", uid="u1", dim="preference", topic="orphan",
-           status="orphan_topic", topic_new=None, confidence=0.9,
+           variant=None, status="orphan_topic", topic_new=None, confidence=0.9,
            created="2026-12-10T09:00:00+08:00", updated=None, reinforced=None,
-           body="偏好简短回复", summary="简短回复"):
+           body="偏好简短回复", summary="简短回复", reinforcements=0):
     updated = updated or created
     reinforced = reinforced or created
+    if variant is None:
+        variant = "orphan" if status == "orphan_topic" else "normal"
     entry_id = new_id()
     conn.execute(
-        "INSERT INTO entries (user_source,user_id,dimension,topic,id,confidence,status,"
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,confidence,status,"
         "body,summary,created_at,updated_at,last_reinforced_at,topic_new,reinforcements)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
-        (us, uid, dim, topic, entry_id, confidence, status, body, summary,
-         created, updated, reinforced, topic_new))
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (us, uid, dim, topic, entry_id, variant, confidence, status, body, summary,
+         created, updated, reinforced, topic_new, reinforcements))
     conn.execute(
         "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
         " VALUES (?,?,?,?,?,?,?)",
@@ -66,13 +68,14 @@ def _entry(conn, *, us="w", uid="u1", dim="preference", topic="orphan",
 def _seed_orphans(conn, topic_new="回复要简短", n=3, dim="preference",
                   created="2026-12-10T09:00:00+08:00", uid_base=1,
                   same_user=True, uid="u1", topic_start=0, summary="简短回复"):
+    # 新口径：同 (dimension, topic) 一行，复现次数累加在 reinforcements。
+    if same_user:
+        return _entry(conn, uid=uid, dim=dim, topic=topic_new, topic_new=topic_new,
+                      created=created, summary=summary,
+                      reinforcements=max(0, n - 1))
     for i in range(n):
-        # same_user=True 时同用户多条观察各占不同 topic，避免撞唯一键；
-        # same_user=False 时每条一个用户，用于跨用户隔离用例。
-        user = uid if same_user else f"u{uid_base + i}"
-        topic = f"orphan{topic_start + i}" if same_user else "orphan"
-        _entry(conn, uid=user, dim=dim, topic=topic, topic_new=topic_new,
-               created=created, summary=summary)
+        _entry(conn, uid=f"u{uid_base + i}", dim=dim, topic=topic_new,
+               topic_new=topic_new, created=created, summary=summary)
     return conn
 
 
@@ -191,11 +194,11 @@ def taxonomy_writable(tmp_path):
 
 def test_orphan_activated_after_threshold(conn, seeded_orphans_3, taxonomy, fake_llm_merge):
     stats = run_daily(conn, taxonomy, fake_llm_merge, auto_activate=True, now=NOW)
-    # 单用户复现≥3次/30天 → 该用户组整体进入判定；同键只能留 1 条 normal，其余排队
+    # 单用户复现≥3次/30天 → 该用户组整体进入判定；一行转正，不留观察区行
     assert stats["activated"] == 1
     assert stats["merged"] == 1
     assert conn.execute(
-        "SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"] == 2
+        "SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"] == 0
     row = conn.execute(
         "SELECT status, topic, dimension, id, topic_new FROM entries WHERE status='active'"
     ).fetchone()
@@ -247,25 +250,24 @@ def test_orphan_dropped_below_threshold(conn, seeded_orphans_1, taxonomy, fake_l
 def test_orphan_fresh_below_threshold_kept(conn, seeded_orphans_fresh_2, taxonomy, fake_llm_merge):
     stats = run_daily(conn, taxonomy, fake_llm_merge, auto_activate=True, now=NOW)
     assert stats["activated"] == 0 and stats["dropped_orphan"] == 0  # 观察中
-    assert conn.execute("SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"] == 2
+    assert conn.execute("SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"] == 1
 
 
 def test_orphan_old_group_dropped(conn, taxonomy, fake_llm_merge):
-    # 3 行全部超 30 天：窗口内零行 → 整组废弃（不再滞留观察区）
+    # 3 次命中全部超 30 天：窗口内零复现 → 整组废弃（不再滞留观察区）
     _seed_orphans(conn, n=3, created="2026-10-01T09:00:00+08:00")
     stats = run_daily(conn, taxonomy, fake_llm_merge, auto_activate=True, now=NOW)
-    assert stats["activated"] == 0 and stats["dropped_orphan"] == 3
+    assert stats["activated"] == 0 and stats["dropped_orphan"] == 1
     assert conn.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 0
 
 
 def test_orphan_below_hits_with_recent_activity_kept(conn, taxonomy, fake_llm_merge):
-    # 累计命中 1(旧)+1(新)=2 < 3，且最近 30 天有活动 → 保留等复现（不按行数判）
-    _seed_orphans(conn, n=1, created="2026-10-01T09:00:00+08:00", topic_start=0)
-    _seed_orphans(conn, n=1, topic_start=1)
+    # 累计命中 1+1=2 < 3，且最近 30 天有活动 → 保留等复现
+    _entry(conn, topic="回复要简短", topic_new="回复要简短", reinforcements=1)
     stats = run_daily(conn, taxonomy, fake_llm_merge, auto_activate=True, now=NOW)
     assert stats["activated"] == 0 and stats["dropped_orphan"] == 0
     c = conn.execute("SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"]
-    assert c == 2
+    assert c == 1
 
 
 def test_cross_user_same_topic_new_does_not_activate(conn, taxonomy, fake_llm_merge):
@@ -311,7 +313,7 @@ def test_merge_to_sensitive_topic_queued(conn, seeded_orphans_3, taxonomy, fake_
     row = conn.execute("SELECT status FROM entries").fetchone()
     assert row["status"] == "orphan_topic"
     n = conn.execute("SELECT COUNT(*) c FROM review_history WHERE actor='audit'").fetchone()["c"]
-    assert n == 3
+    assert n == 1
 
 
 def test_merge_to_offvocab_topic_queued(conn, seeded_orphans_3, taxonomy_writable,
@@ -322,7 +324,7 @@ def test_merge_to_offvocab_topic_queued(conn, seeded_orphans_3, taxonomy_writabl
     row = conn.execute("SELECT status FROM entries").fetchone()
     assert row["status"] == "orphan_topic"
     n = conn.execute("SELECT COUNT(*) c FROM review_history WHERE actor='audit'").fetchone()["c"]
-    assert n == 3
+    assert n == 1
     import yaml
     raw = yaml.safe_load(taxonomy_writable.path.read_text(encoding="utf-8"))
     pref = next(d for d in raw["dimensions"] if d["key"] == "preference")
@@ -334,7 +336,7 @@ def test_invalid_action_queued(conn, seeded_orphans_3, taxonomy, fake_llm_invali
     stats = run_daily(conn, taxonomy, fake_llm_invalid_action, auto_activate=True, now=NOW)
     assert stats["activated"] == 0
     n = conn.execute("SELECT COUNT(*) c FROM review_history WHERE actor='audit'").fetchone()["c"]
-    assert n == 3
+    assert n == 1
 
 
 def test_llm_failure_leaves_no_writes(conn, seeded_orphans_3, taxonomy):
@@ -346,7 +348,7 @@ def test_llm_failure_leaves_no_writes(conn, seeded_orphans_3, taxonomy):
     with pytest.raises(RuntimeError):
         run_daily(conn, taxonomy, FailingLLM(), auto_activate=True, now=NOW)
     assert conn.execute(
-        "SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"] == 3
+        "SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'").fetchone()["c"] == 1
     assert conn.execute(
         "SELECT COUNT(*) c FROM review_history").fetchone()["c"] == 0
 
@@ -599,7 +601,7 @@ def test_orphan_group_never_creates_taboo_bucket(conn, taxonomy_writable):
     assert stats["activated"] == 0
     assert taxonomy_writable.path.read_text(encoding="utf-8") == before  # 词表未污染
     assert conn.execute("SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'"
-                        ).fetchone()["c"] == 3
+                        ).fetchone()["c"] == 1
     notes = [r["note"] for r in conn.execute(
         "SELECT note FROM review_history WHERE actor='audit'").fetchall()]
     assert any("taboo_new_topic_queued" in n for n in notes)
@@ -624,7 +626,7 @@ def test_audit_queue_idempotent_across_runs(conn, seeded_orphans_3, taxonomy,
     n1 = conn.execute("SELECT COUNT(*) c FROM review_history WHERE actor='audit'"
                       ).fetchone()["c"]
     calls1 = len(fake_llm_invalid_action.calls)
-    assert n1 == 3 and calls1 == 1
+    assert n1 == 1 and calls1 == 1
     run_daily(conn, taxonomy, fake_llm_invalid_action, auto_activate=True, now=NOW)
     n2 = conn.execute("SELECT COUNT(*) c FROM review_history WHERE actor='audit'"
                       ).fetchone()["c"]
@@ -651,7 +653,7 @@ def test_taxonomy_yaml_not_written_when_transaction_fails(conn, taxonomy_writabl
     assert "brevity" not in taxonomy_writable.dimensions["preference"].topics
     left = conn.execute("SELECT COUNT(*) c FROM entries WHERE status='orphan_topic'"
                         ).fetchone()["c"]
-    assert left == 3  # 事务整体回滚
+    assert left == 1  # 事务整体回滚
 
 
 def test_orphan_new_topic_syncs_memory_topics(conn, taxonomy_writable, fake_llm_new_topic):
@@ -684,7 +686,7 @@ def test_merge_to_disabled_topic_queued(conn, seeded_orphans_3, taxonomy, fake_l
     row = conn.execute("SELECT status FROM entries").fetchone()
     assert row["status"] == "orphan_topic"
     n = conn.execute("SELECT COUNT(*) c FROM review_history WHERE actor='audit'").fetchone()["c"]
-    assert n == 3
+    assert n == 1
 
 
 def test_daily_opens_merge_task_only_over_threshold(conn, taxonomy):
@@ -711,7 +713,7 @@ def test_daily_opens_merge_task_only_over_threshold(conn, taxonomy):
 
 
 def test_merge_to_writes_alias(conn, taxonomy_writable, fake_llm_merge):
-    _seed_orphans(conn, topic_new="preference/回复要简短")
+    _seed_orphans(conn, topic_new="回复要简短")
     run_daily(conn, taxonomy_writable, fake_llm_merge, auto_activate=True, now=NOW)
     pref = taxonomy_writable.dimensions["preference"]
     assert pref.topic_aliases["回复要简短"] == "lang"
@@ -721,14 +723,14 @@ def test_merge_to_writes_alias(conn, taxonomy_writable, fake_llm_merge):
 
 
 def test_new_topic_writes_alias(conn, taxonomy_writable, fake_llm_new_topic):
-    _seed_orphans(conn, topic_new="preference/回复要简短")
+    _seed_orphans(conn, topic_new="回复要简短")
     run_daily(conn, taxonomy_writable, fake_llm_new_topic, auto_activate=True, now=NOW)
     pref = taxonomy_writable.dimensions["preference"]
     assert pref.topic_aliases["回复要简短"] == "brevity"
 
 
 def test_merge_to_skips_shadow_alias(conn, taxonomy_writable, fake_llm_merge):
-    _seed_orphans(conn, topic_new="preference/lang")
+    _seed_orphans(conn, topic_new="lang")
     stats = run_daily(conn, taxonomy_writable, fake_llm_merge, auto_activate=True, now=NOW)
     assert stats["activated"] == 1
     assert "lang" not in taxonomy_writable.dimensions["preference"].topic_aliases
@@ -743,7 +745,7 @@ def test_unknown_prefix_kept_bare(conn, taxonomy_writable, fake_llm_merge):
 def test_alias_reverted_when_transaction_fails(conn, taxonomy_writable,
                                                fake_llm_new_topic, monkeypatch):
     from pismor.pipeline import aggregator
-    _seed_orphans(conn, topic_new="preference/回复要简短")
+    _seed_orphans(conn, topic_new="回复要简短")
     conn.commit()
     monkeypatch.setattr(aggregator, "_rekey", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     with pytest.raises(RuntimeError):
@@ -769,7 +771,7 @@ class ExtractLLM:
 
 def test_alias_converges_next_extraction(conn, taxonomy_writable, fake_llm_merge):
     """spec 测试计划 5：日批写别名后，同说法再抽取命中 canonical，不再进观察区。"""
-    _seed_orphans(conn, topic_new="preference/回复要简短")
+    _seed_orphans(conn, topic_new="回复要简短")
     run_daily(conn, taxonomy_writable, fake_llm_merge, auto_activate=True, now=NOW)
     pref = taxonomy_writable.dimensions["preference"]
     assert pref.topic_aliases["回复要简短"] == "lang"
@@ -792,7 +794,7 @@ def test_alias_converges_next_extraction(conn, taxonomy_writable, fake_llm_merge
 def test_new_topic_same_as_bare_skips_alias(conn, taxonomy_writable):
     """桶名与裸主题相同时不写别名（alias == canonical 守卫）。"""
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "回复要简短"})
-    _seed_orphans(conn, topic_new="preference/回复要简短")
+    _seed_orphans(conn, topic_new="回复要简短")
     run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
 
     pref = taxonomy_writable.dimensions["preference"]
@@ -809,7 +811,7 @@ def _alias_calls(llm):
 def test_new_topic_expanded_aliases_written(conn, taxonomy_writable):
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
                   alias_reply={"aliases": ["简短回复", "回答简洁", "少废话"]})
-    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    _seed_orphans(conn, topic_new="不要太啰嗦")
     stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
 
     pref = taxonomy_writable.dimensions["preference"]
@@ -828,7 +830,7 @@ def test_expanded_aliases_skip_existing_and_invalid(conn, taxonomy_writable):
     # 撞现有 topic / 现有 alias（指向别人）/ canonical 自身 / 含空白：都不写
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
                   alias_reply={"aliases": ["lang", "语气", "brevity", "带 空格", "简短回复"]})
-    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    _seed_orphans(conn, topic_new="不要太啰嗦")
     run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
 
     pref = taxonomy_writable.dimensions["preference"]
@@ -841,7 +843,7 @@ def test_expanded_aliases_skip_existing_and_invalid(conn, taxonomy_writable):
 def test_alias_expansion_disabled_by_config(conn, taxonomy_writable):
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
                   alias_reply={"aliases": ["简短回复"]})
-    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    _seed_orphans(conn, topic_new="不要太啰嗦")
     stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW,
                       expand_topic_aliases=False)
 
@@ -855,7 +857,7 @@ def test_alias_expansion_disabled_by_config(conn, taxonomy_writable):
 def test_alias_expansion_skipped_when_not_auto_activate(conn, taxonomy_writable):
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
                   alias_reply={"aliases": ["简短回复"]})
-    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    _seed_orphans(conn, topic_new="不要太啰嗦")
     stats = run_daily(conn, taxonomy_writable, llm, auto_activate=False, now=NOW)
 
     assert _alias_calls(llm) == []
@@ -867,7 +869,7 @@ def test_alias_expansion_skipped_for_taboo(conn, taxonomy_writable):
     # 归并判定把 preference 观察组判成 taboo 新桶：不扩写，且后续走 taboo 禁建桶队列
     llm = FakeLLM({"action": "new_topic", "dimension": "taboo", "topic": "weirdtool"},
                   alias_reply={"aliases": ["奇怪工具"]})
-    _seed_orphans(conn, topic_new="preference/奇怪工具")
+    _seed_orphans(conn, topic_new="奇怪工具")
     stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
 
     assert _alias_calls(llm) == []
@@ -878,7 +880,7 @@ def test_alias_expansion_skipped_for_taboo(conn, taxonomy_writable):
 def test_alias_expansion_skipped_for_existing_topic(conn, taxonomy_writable):
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "lang"},
                   alias_reply={"aliases": ["编程语言"]})
-    _seed_orphans(conn, topic_new="preference/编程语言")
+    _seed_orphans(conn, topic_new="编程语言")
     stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
 
     assert _alias_calls(llm) == []
@@ -904,7 +906,7 @@ def test_alias_expansion_once_per_new_topic_per_round(conn, taxonomy_writable):
 def test_alias_expansion_failure_keeps_promotion(conn, taxonomy_writable, caplog):
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
                   alias_reply=RuntimeError("boom"))
-    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    _seed_orphans(conn, topic_new="不要太啰嗦")
     with caplog.at_level("WARNING", logger="mem.aggregator"):
         stats = run_daily(conn, taxonomy_writable, llm, auto_activate=True, now=NOW)
 
@@ -918,7 +920,7 @@ def test_expanded_alias_reverted_when_transaction_fails(conn, taxonomy_writable,
     from pismor.pipeline import aggregator
     llm = FakeLLM({"action": "new_topic", "dimension": "preference", "topic": "brevity"},
                   alias_reply={"aliases": ["简短回复"]})
-    _seed_orphans(conn, topic_new="preference/不要太啰嗦")
+    _seed_orphans(conn, topic_new="不要太啰嗦")
     conn.commit()
     monkeypatch.setattr(
         aggregator, "_rekey",
@@ -933,7 +935,7 @@ def test_expanded_alias_reverted_when_transaction_fails(conn, taxonomy_writable,
 
 def test_english_topic_new_skips_bare_alias(conn, taxonomy_writable, fake_llm_merge):
     # 新 topic_new 已是英文 slug：裸别名不再写入（只有中文说法才值得做 alias）。
-    _seed_orphans(conn, topic_new="preference/weekend_hiking")
+    _seed_orphans(conn, topic_new="weekend_hiking")
     run_daily(conn, taxonomy_writable, fake_llm_merge, auto_activate=True, now=NOW)
     pref = taxonomy_writable.dimensions["preference"]
     assert "weekend_hiking" not in pref.topic_aliases

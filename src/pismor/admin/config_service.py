@@ -372,6 +372,23 @@ def validate_taxonomy(raw: dict, current, conn) -> dict:
     for field in sorted(UNUSED_TAXONOMY_META):
         if field in meta:
             warnings.append(f"meta.{field} 当前版本不参与运行逻辑，仅作说明")
+    dim_aliases = meta.get("dimension_aliases")
+    if dim_aliases is not None:
+        if not isinstance(dim_aliases, dict):
+            errors.append("meta.dimension_aliases 必须是 mapping")
+        else:
+            for alias, target in dim_aliases.items():
+                if not isinstance(alias, str) or not alias.strip():
+                    errors.append("meta.dimension_aliases 不能包含空别名")
+                    continue
+                if alias in keys:
+                    errors.append(f"meta.dimension_aliases.{alias} 与维度 key 同名")
+                if not isinstance(target, str) or not target.strip():
+                    errors.append(
+                        f"meta.dimension_aliases.{alias} 必须是非空维度 key")
+                elif target not in keys:
+                    errors.append(
+                        f"meta.dimension_aliases.{alias} 指向不存在的维度 {target}")
     if "invariants" in raw:
         warnings.append("invariants 当前版本仅作文档性不变量，不参与运行逻辑")
 

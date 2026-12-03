@@ -206,7 +206,7 @@ sources:                         # 证据链；无 quote 拒绝入库
     kind: explicit               # explicit | inferred | feedback | clarification
 reinforcements: 2
 degraded_reason: null            # superseded | stale | conflict_lost | refuted
-topic_new: null                  # 仅 orphan 条目有值：词表外主题的英文 slug
+topic_new: null                  # 仅 variant=orphan 的观察区条目有值，且与 topic 相同
 ```
 
 状态机（非法迁移由写入器拒绝，日批审计校验存量）：
@@ -242,7 +242,8 @@ stateDiagram-v2
 
 - 键不含 scope：四元组 `(source, user, dimension, topic)` 即定位，不再有 `global`/`project:*` 段
 - 敏感 topic（`sensitive: true`）：置信压顶 0.6，含精确位置/医疗细节特征即整条丢弃
-- 词表外主题：非 taboo 转 orphan 观察区（英文 slug `topic_new` 作键；中文转人工复核），复现达标后启用（`meta.auto_activate: true` 自动写回词表并附回归样例，false 走人工队列）；taboo 词表外强制人工队列
+- 词表外主题：非 taboo 转观察区（`variant='orphan'`，`status='orphan_topic'`，`topic` 存裸英文 slug，`topic_new` 与 `topic` 相同；中文转人工复核），复现达标后启用（`meta.auto_activate: true` 自动写回词表并附回归样例，false 走人工队列）；taboo 词表外强制人工队列
+- 维度硬约束：抽取时维度只能取词表 key；词表外维度先查 `meta.dimension_aliases`，仍未命中则不落库，写入 `extraction_drops` 供“未决维度”面板聚合与重放
 - 停用主题（`disabled_topics`）：仍保留在 `topics` 中，存量条目继续可读、审计不隔离；抽取与 orphan 启用不再接收这些主题的新条目
 
 ## 触发分级与成本控制

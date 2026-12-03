@@ -162,7 +162,8 @@ def _run(conn, settings: Settings, event, taxonomy, llm, embedder) -> None:
 
     candidates = extractor.extract(ev, taxonomy, llm, known_ids,
                                    max_body=settings.pipeline.max_body_chars)
-    auto, review, _dropped = gate.gate(candidates, **_gate_kwargs(settings))
+    auto, review, dropped = gate.gate(candidates, **_gate_kwargs(settings))
+    _record_drops(conn, us, uid, dropped, origin_type, origin_ref, now)
     _write_pending(conn, us, uid, review, origin_type, origin_ref, now,
                    embedder=embedder)
     actions = resolver.resolve(conn, us, uid, auto, llm)
@@ -313,12 +314,35 @@ def _settle_pair(conn, us, uid, pair_rows, applied_keys, now) -> None:
                                      only_ids=pair_ids, archive_orphans=True)
 
 
+def _record_drops(conn, us, uid, dropped, origin_type, origin_ref, now) -> int:
+    """记录被丢弃的候选（维度未覆盖/低置信），只存摘要级信息供未决维度聚合。"""
+    rows = []
+    for c in dropped:
+        if c.get("_drop"):
+            rows.append((now, us, uid, c.get("dimension_raw") or "",
+                         c.get("topic_raw") or "", c.get("summary") or "",
+                         c.get("reason") or "dimension_uncovered",
+                         origin_type, origin_ref))
+        else:
+            rows.append((now, us, uid, str(c.get("dimension") or ""),
+                         str(c.get("topic") or ""), str(c.get("summary") or "")[:20],
+                         "low_confidence", origin_type, origin_ref))
+    if not rows:
+        return 0
+    with conn:
+        conn.executemany(
+            "INSERT INTO extraction_drops(ts,user_source,user_id,dimension_raw,"
+            "topic_raw,summary,reason,origin_type,origin_ref)"
+            " VALUES(?,?,?,?,?,?,?,?,?)", rows)
+    return len(rows)
+
+
 def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
                    embedder=None) -> int:
     """review 档候选落 pending_review 行（复核队列入口）；同 key 已有行则跳过。
 
-    orphan 候选（dimension='orphan'，status='orphan_topic'）经 inferred cap 后恒落
-    本桶：复核 confirm 由 API 按 dimension='orphan' 转 orphan_topic 进观察区（spec §8.2）。
+    观察区候选（status='orphan_topic'）按 candidate.variant 落成 'orphan'，
+    复核 confirm 只转 orphan_topic，不直接 active（spec §8.2）。
 
     入队即写向量：pending → active（复核 confirm）与 orphan → active（日批启用）都是
     状态迁移路径，若等到转正再嵌，装配当天就少一批条目。嵌入在事务外批量完成，
@@ -341,7 +365,7 @@ def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
                     f"INSERT INTO entries ({_PENDING_COLS})"
                     " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (us, uid, c["dimension"], c["topic"], entry_id,
-                     "normal", 0, c["confidence"], "pending_review", c["body"],
+                     c.get("variant", "normal"), 0, c["confidence"], "pending_review", c["body"],
                      c["summary"] or "", now, now, now, None, None,
                      c.get("topic_new"), None, 0, None,
                      c.get("review_reason"), c.get("review_reason_code")))

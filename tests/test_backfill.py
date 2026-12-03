@@ -37,7 +37,7 @@ def test_backfill_fills_every_row_that_can_be_recalled_or_promoted(conn):
     _vec_table(conn)
     _entry(conn, "a1", body="active 缺向量")
     _entry(conn, "p1", status="pending_review", body="待复核缺向量")
-    _entry(conn, "o1", status="orphan_topic", body="观察区缺向量")
+    _entry(conn, "o1", status="orphan_topic", variant="orphan", body="观察区缺向量")
     _entry(conn, "t1", status="archived", variant="trace", body="归档轨迹不补")
     conn.commit()
 

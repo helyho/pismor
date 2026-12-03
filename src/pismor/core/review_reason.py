@@ -137,7 +137,7 @@ def derive_reason(
     if variant == "conflict" and conflict_with:
         return build(CONFLICT, topic=_opponent_topic(conn, row, conflict_with))
 
-    if _get(row, "dimension") == "orphan":
+    if _get(row, "variant") == "orphan" or _get(row, "dimension") == "orphan":
         return build(GATE_ORPHAN)
 
     entry_id = _get(row, "id") or _get(row, "entry_id")

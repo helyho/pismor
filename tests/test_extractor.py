@@ -70,25 +70,36 @@ def test_sensitive_topic_capped_and_detail_dropped(taxonomy):
 
 
 def test_new_topic_becomes_orphan(taxonomy):
-    llm = FakeLLM([{"candidates": [{"dimension": None, "topic": "咖啡烘焙",
+    llm = FakeLLM([{"candidates": [{"dimension": "preference", "topic": "咖啡烘焙",
         "body": "喜欢浅烘豆", "summary": "喜欢浅烘", "confidence": 0.9, "kind": "explicit",
-        "quote": "我只喝浅烘", "topic_new": "咖啡烘焙偏好"}]}])
+        "quote": "我只喝浅烘", "topic_new": "coffee_roasting"}]}])
     ev = {"event_type": "text", "source": "d", "user_ref": "u", "content": "我只喝浅烘", "ts": "t"}
     out = extract(ev, taxonomy, llm, known_ids=[])
-    assert out[0]["dimension"] == "orphan" and out[0]["status"] == "orphan_topic"
-    assert out[0]["topic_new"] == "咖啡烘焙偏好"
+    assert out[0]["dimension"] == "preference" and out[0]["status"] == "orphan_topic"
+    assert out[0]["topic"] == out[0]["topic_new"] == "coffee_roasting"
 
 
-def test_unknown_dimension_becomes_orphan(taxonomy):
-    # 安全层: LLM 幻觉词表外维度名（spec §7 禁止发明类别）→ 转 orphan 而非原值透传
+def test_unknown_dimension_dropped(taxonomy):
+    # 安全层: LLM 幻觉词表外维度（spec §7 禁止发明类别）→ 不落库，返回未决维度标记
     llm = FakeLLM([{"candidates": [{"dimension": "social", "topic": "friends",
         "body": "朋友多在深圳", "summary": "朋友在深圳", "confidence": 0.9, "kind": "explicit",
         "quote": "我很多朋友都在深圳", "topic_new": None}]}])
     ev = {"event_type": "text", "source": "d", "user_ref": "u", "content": "我很多朋友都在深圳", "ts": "t"}
     out = extract(ev, taxonomy, llm, known_ids=[])
     assert len(out) == 1
-    assert out[0]["dimension"] == "orphan" and out[0]["status"] == "orphan_topic"
-    assert out[0]["topic_new"] == "social/friends"  # 词表外维度名由 原维度/主题 承接
+    assert out[0]["_drop"] is True
+    assert out[0]["dimension_raw"] == "social"
+    assert out[0]["reason"] == "dimension_uncovered"
+
+
+def test_dimension_alias_maps_to_existing(taxonomy):
+    llm = FakeLLM([{"candidates": [{"dimension": "interest", "topic": "hiking",
+        "body": "周末喜欢爬山", "summary": "喜欢爬山", "confidence": 0.9,
+        "kind": "explicit", "quote": "周末我喜欢爬山", "topic_new": None}]}])
+    out = extract(_text_ev("周末我喜欢爬山"), taxonomy, llm, known_ids=[])
+    assert out[0]["dimension"] == "preference"
+    assert out[0]["status"] == "orphan_topic"
+    assert out[0]["topic"] == "hiking"
 
 
 def test_body_truncated_to_max(taxonomy):
@@ -113,9 +124,9 @@ def test_off_vocab_topic_becomes_orphan(taxonomy):
         "confidence": 0.95, "kind": "explicit", "quote": "以后缩进都用两个空格",
         "topic_new": None}]}])
     out = extract(_text_ev("以后缩进都用两个空格"), taxonomy, llm, known_ids=[])
-    assert out and out[0]["dimension"] == "orphan" and out[0]["status"] == "orphan_topic"
-    assert out[0]["topic_new"] == "preference/tabsize"
-    assert out[0]["topic"] == out[0]["topic_new"]  # 观察区键用 topic_new
+    assert out and out[0]["dimension"] == "preference" and out[0]["status"] == "orphan_topic"
+    assert out[0]["topic_new"] == "tabsize"
+    assert out[0]["topic"] == out[0]["topic_new"]  # 观察区键用裸主题
 
 
 def test_taboo_off_vocab_topic_forced_to_review(taxonomy):
@@ -170,7 +181,7 @@ def test_gate_marks_review_reason():
     low = {"confidence": 0.7, "kind": "explicit"}
     inferred = {"confidence": 0.95, "kind": "inferred"}
     forced = {"confidence": 0.99, "kind": "explicit", "force_review": True}
-    orphan = {"confidence": 0.7, "kind": "explicit", "dimension": "orphan"}
+    orphan = {"confidence": 0.7, "kind": "explicit", "status": "orphan_topic"}
     _, review, _ = gate([low, inferred, forced, orphan])
     codes = [c["review_reason_code"] for c in review]
     assert codes == ["gate_low_confidence", "gate_inferred", "gate_force", "gate_orphan"]

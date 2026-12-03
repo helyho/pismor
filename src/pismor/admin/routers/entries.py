@@ -176,7 +176,7 @@ def edit_entry(
         user_source, user_id = resolve_keys(conn, payload.user_source, payload.user_id)
         # 向量在写事务外预计算（writer 的既有原则：网络 IO 不持有 WAL 写锁）
         current = conn.execute(
-            "SELECT summary, body, dimension, topic, status, confidence, degraded_reason"
+            "SELECT summary, body, dimension, topic, status, variant, confidence, degraded_reason"
             " FROM entries WHERE user_source=? AND user_id=? AND id=?",
             (user_source, user_id, payload.entry_id),
         ).fetchone()
@@ -227,14 +227,17 @@ def edit_entry(
             },
         )
     # 审计是 best-effort：业务已提交，日志失败不影响本次编辑
+    promoted = (current is not None and current["variant"] == "orphan"
+                and payload.status in ("active", "degraded"))
     record_admin_audit_safe(
         settings.db_path,
         principal,
-        "entry.edit",
+        "orphan.manual_activate" if promoted else "entry.edit",
         display_key(result["dimension"], result["topic"]),
         {
             "old_id": payload.entry_id,
             "new_id": result["id"],
+            "from_variant": current["variant"] if current is not None else None,
             "status": result.get("status", payload.status),
             "dimension": payload.new_dimension,
             "topic": payload.new_topic,

@@ -105,10 +105,10 @@ def apply_review_decision(
     else:
         # 观察区行 confirm 只确认保留（转正走条目编辑）；orphan 候选 confirm →
         # 观察区（spec §8.2 启用链入口），其余 → active。
-        if row["status"] == "orphan_topic":
+        if row["status"] == "orphan_topic" or row["variant"] == writer.VARIANT_ORPHAN:
             new_status = "orphan_topic"
         else:
-            new_status = "orphan_topic" if row["dimension"] == "orphan" else "active"
+            new_status = "active"
         try:
             check_transition("manual", row["status"], new_status)
         except IllegalTransition:
@@ -153,7 +153,7 @@ def apply_review_decision(
                 return result
             # 改键：id 稳定，同 topic 的全部 variant 级联到新 topic
             new_seq = row["variant_seq"]
-            if row["variant"] != writer.VARIANT_NORMAL:
+            if row["variant"] not in (writer.VARIANT_NORMAL, writer.VARIANT_ORPHAN):
                 # 目标键可能已有同形态同序号：主行按目标 MAX+1 重排
                 new_seq = writer._next_variant_seq(
                     conn, user_source, user_id, row["dimension"], topic,

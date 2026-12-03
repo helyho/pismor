@@ -441,14 +441,14 @@ def test_orphan_candidate_review_confirm_to_observation(client, conn, fake_llm, 
                                                         taxonomy, embedder_stub):
     # I-3：inferred 词表外候选落复核队列；confirm → orphan_topic 进观察区，
     # 聚合启用链可见（窗口内 1 行 → 保留等复现，不误删）
-    orphan_cand = {"dimension": "orphan", "topic": "手工模型",
+    orphan_cand = {"dimension": "preference", "topic": "handmade_model",
                    "body": "喜欢做手工模型", "summary": "做手工模型", "confidence": 0.7,
                    "kind": "inferred", "quote": "我爱做手工模型",
-                   "topic_new": "手工模型", "status": "orphan_topic"}
+                   "topic_new": "handmade_model", "status": "orphan_topic"}
     fake_llm.by_name["extract_candidates"] = [{"candidates": [orphan_cand]}]
     client.post("/events", json=dict(CONV_EVENT, event_id="evt_o1"))
     orphan_id = conn.execute(
-        "SELECT id FROM entries WHERE dimension='orphan' AND topic='手工模型'").fetchone()[0]
+        "SELECT id FROM entries WHERE dimension='preference' AND topic='handmade_model'").fetchone()[0]
     queue = client.get("/review/queue").json()["items"]
     assert any(i["entry_id"] == orphan_id and i["status"] == "pending_review"
                for i in queue)
@@ -458,13 +458,27 @@ def test_orphan_candidate_review_confirm_to_observation(client, conn, fake_llm, 
     row = conn.execute(
         "SELECT status, topic_new, degraded_reason FROM entries"
         " WHERE id=?", (orphan_id,)).fetchone()
-    assert row["status"] == "orphan_topic" and row["topic_new"] == "手工模型"
+    assert row["status"] == "orphan_topic" and row["topic_new"] == "handmade_model"
     from pismor.pipeline.aggregator import run_daily
     stats = run_daily(conn, taxonomy, fake_llm, False, "2026-12-24T00:00:00+00:00")
     still = conn.execute(
         "SELECT status FROM entries WHERE id=?", (orphan_id,)).fetchone()
     assert still["status"] == "orphan_topic"  # 窗口内仅 1 行 → 保留等复现，启用链可用
     assert stats["dropped_orphan"] == 0
+
+
+def test_uncovered_dimension_recorded_as_drop(client, conn, fake_llm, fake_settings,
+                                              taxonomy, embedder_stub):
+    fake_llm.by_name["extract_candidates"] = [{"candidates": [{
+        "dimension": "social", "topic": "friends", "body": "朋友多在深圳",
+        "summary": "朋友在深圳", "confidence": 0.9, "kind": "explicit",
+        "quote": "我很多朋友都在深圳", "topic_new": None}]}]
+    client.post("/events", json=dict(CONV_EVENT, event_id="evt_drop1"))
+    row = conn.execute("SELECT * FROM extraction_drops").fetchone()
+    assert row is not None
+    assert row["dimension_raw"] == "social"
+    assert row["reason"] == "dimension_uncovered"
+    assert conn.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 0
 
 
 def test_concurrent_pipeline_and_backup_isolated_connections(conn, fake_llm, embedder_stub,

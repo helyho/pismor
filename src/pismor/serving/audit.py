@@ -21,7 +21,7 @@ from pismor.core import review_reason
 from pismor.core.lifecycle import IllegalTransition, check_transition, is_tombstoned
 from pismor.core.keys import display_key
 from pismor.llm.prompts import INSTRUCTION_RE
-from pismor.pipeline.safety import quote_is_negated
+from pismor.pipeline.safety import is_topic_slug, quote_is_negated
 
 _ENTRY_FIELDS = ("user_source", "user_id", "dimension", "topic")
 
@@ -38,6 +38,7 @@ def run_audit(conn, taxonomy, *, inferred_cap: float = 0.8) -> list[dict]:
     out += _inferred_cap(conn, inferred_cap)
     out += _unique_key(conn)
     out += _status_consistency(conn)
+    out += _orphan_shape(conn, taxonomy)
     out += _instruction_pattern(conn)
     blocked = {
         (row["user_source"], row["user_id"])
@@ -148,6 +149,10 @@ def _status_consistency(conn):
         ("variant='normal' AND variant_seq<>0", "normal 行 seq 必为 0"),
         ("variant='normal' AND status='archived'",
          "normal 行不得 archived（归档必转 trace，否则占用 normal 唯一槽位）"),
+        ("variant='orphan' AND status NOT IN ('orphan_topic','pending_review')",
+         "观察区形态只允许 orphan_topic/pending_review"),
+        ("status='orphan_topic' AND variant<>'orphan'",
+         "orphan_topic 必须是观察区形态"),
     ]
     out = []
     for cond, problem in checks:
@@ -156,6 +161,29 @@ def _status_consistency(conn):
             f" FROM entries WHERE {cond}"
         ).fetchall()
         out += [_violation("status_consistency", r, f"{_loc(r)} {problem}") for r in rows]
+    return out
+
+
+def _orphan_shape(conn, taxonomy):
+    """观察区形态与词表一致性：维度必须在词表、主题必须是词表外 slug、topic_new 对齐。"""
+    out = []
+    topics = {d.key: set(d.topics or []) for d in taxonomy.dimensions.values()}
+    rows = conn.execute(
+        "SELECT id, user_source, user_id, dimension, topic, variant, status,"
+        " topic_new, conflict_with FROM entries WHERE variant='orphan'").fetchall()
+    for r in rows:
+        loc = _loc(r)
+        if r["dimension"] not in topics:
+            out.append(_violation("orphan_shape", r, f"{loc} 维度不在词表"))
+            continue
+        if not is_topic_slug(r["topic"]):
+            out.append(_violation("orphan_shape", r, f"{loc} 观察区主题不是合法 slug"))
+        elif r["topic"] in topics[r["dimension"]]:
+            out.append(_violation("orphan_shape", r, f"{loc} 观察区主题已在词表"))
+        if r["topic_new"] != r["topic"]:
+            out.append(_violation("orphan_shape", r, f"{loc} topic_new 与 topic 不一致"))
+        if r["conflict_with"]:
+            out.append(_violation("orphan_shape", r, f"{loc} 观察区不得带 conflict_with"))
     return out
 
 

@@ -97,10 +97,11 @@ def test_taxonomy_validate_ignores_topics_outside_vocabulary(tmp_path):
     client = _app(tmp_path)
     conn = get_conn(tmp_path / "index.db")
     try:
-        for dim, topic, entry_id, status in [
-            ("orphan", "周末爬山", "orphan_周末爬山", "orphan_topic"),
-            ("preference", "lang:20260101T000000Z:1", "preference_lang:20260101T000000Z:1", "archived"),
-            ("taboo", "tool", "taboo_tool", "active"),
+        for dim, topic, entry_id, status, variant in [
+            ("preference", "weekend_hiking", "orphan_weekend_hiking", "orphan_topic", "orphan"),
+            ("preference", "lang:20260101T000000Z:1", "preference_lang:20260101T000000Z:1",
+             "archived", "trace"),
+            ("taboo", "tool", "taboo_tool", "active", "normal"),
         ]:
             archived = status == "archived"
             conn.execute(
@@ -110,7 +111,7 @@ def test_taxonomy_validate_ignores_topics_outside_vocabulary(tmp_path):
                 " VALUES ('webchat','u1',?,?,?,?,?,0.9,?,'正文','摘要',"
                 "'2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00',"
                 "'2026-01-01T00:00:00+00:00',?,?)",
-                (dim, topic, entry_id, "trace" if archived else "normal",
+                (dim, topic, entry_id, variant,
                  1 if archived else 0, status,
                  "superseded" if archived else None,
                  "2026-01-01T00:00:00+00:00" if archived else None),

@@ -124,6 +124,20 @@ CREATE TABLE IF NOT EXISTS job_runs (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_job_runs_started ON job_runs(started_at);
+-- 未决维度：抽取时维度不在词表、别名映射也未命中的候选，按原维度聚合后可重放。
+-- 不存正文/引文；origin_ref 用于回到原始事件重抽。
+CREATE TABLE IF NOT EXISTS extraction_drops (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  user_source TEXT NOT NULL, user_id TEXT NOT NULL,
+  dimension_raw TEXT, topic_raw TEXT, summary TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  origin_type TEXT NOT NULL, origin_ref TEXT NOT NULL,
+  replayed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_extraction_drops_ts ON extraction_drops(ts);
+CREATE INDEX IF NOT EXISTS idx_extraction_drops_dim
+  ON extraction_drops(dimension_raw, replayed_at);
 CREATE TABLE IF NOT EXISTS fts_meta (
   key TEXT PRIMARY KEY, value TEXT
 );
@@ -163,14 +177,14 @@ DROP TRIGGER IF EXISTS trg_entries_combo_bi;
 DROP TRIGGER IF EXISTS trg_entries_combo_bu;
 
 CREATE TRIGGER trg_entries_enum_bi BEFORE INSERT ON entries
-WHEN NEW.variant NOT IN ('normal','conflict','trace','snapshot')
+WHEN NEW.variant NOT IN ('normal','conflict','trace','snapshot','orphan')
   OR NEW.status NOT IN ('pending_review','orphan_topic','active','degraded','archived')
 BEGIN
   SELECT RAISE(ABORT, 'entries.variant/status 非法枚举');
 END;
 
 CREATE TRIGGER trg_entries_enum_bu BEFORE UPDATE OF variant, status ON entries
-WHEN NEW.variant NOT IN ('normal','conflict','trace','snapshot')
+WHEN NEW.variant NOT IN ('normal','conflict','trace','snapshot','orphan')
   OR NEW.status NOT IN ('pending_review','orphan_topic','active','degraded','archived')
 BEGIN
   SELECT RAISE(ABORT, 'entries.variant/status 非法枚举');
@@ -184,6 +198,8 @@ WHEN (NEW.variant = 'normal' AND NEW.variant_seq <> 0)
       AND (NEW.degraded_reason IS NOT 'superseded' OR NEW.archived_at IS NULL))
   OR (NEW.variant = 'snapshot' AND NEW.status <> 'pending_review')
   OR (NEW.variant = 'conflict' AND NEW.status NOT IN ('active','degraded','archived'))
+  OR (NEW.variant = 'orphan' AND NEW.status NOT IN ('orphan_topic','pending_review'))
+  OR (NEW.status = 'orphan_topic' AND NEW.variant <> 'orphan')
 BEGIN
   SELECT RAISE(ABORT, 'entries.variant/status 组合非法');
 END;
@@ -197,6 +213,8 @@ WHEN (NEW.variant = 'normal' AND NEW.variant_seq <> 0)
       AND (NEW.degraded_reason IS NOT 'superseded' OR NEW.archived_at IS NULL))
   OR (NEW.variant = 'snapshot' AND NEW.status <> 'pending_review')
   OR (NEW.variant = 'conflict' AND NEW.status NOT IN ('active','degraded','archived'))
+  OR (NEW.variant = 'orphan' AND NEW.status NOT IN ('orphan_topic','pending_review'))
+  OR (NEW.status = 'orphan_topic' AND NEW.variant <> 'orphan')
 BEGIN
   SELECT RAISE(ABORT, 'entries.variant/status 组合非法');
 END;

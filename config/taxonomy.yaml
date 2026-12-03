@@ -4,6 +4,17 @@ meta:  # 词表元信息
   entry_language: follow_source   # 当前版本仅作说明，不参与运行逻辑
   id_pattern: "{dimension}_{topic}"  # 当前版本仅作说明，不参与运行逻辑
   auto_activate: true            # orphan_topic 启用时自动写入词表(附自动生成的回归样例); false=进人工队列
+  dimension_aliases:             # 词表外维度 → 现有维度 key；命中即改写，未命中则丢弃并记未决维度
+    interest: preference
+    hobby: preference
+    education: fact
+    skill: fact
+    language: identity
+    family: fact
+    health: fact
+    possession: fact
+    task: context
+    constraint: context
 
 dimensions:  # 维度定义；key 与 priority 必须唯一
   - key: taboo                    # 维度标识；写入 entries.dimension

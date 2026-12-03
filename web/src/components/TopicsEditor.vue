@@ -90,7 +90,7 @@ function multiValue(name: string): string {
   const value = specValue(name, 'multi')
   if (value === true) return 'true'
   if (value === false) return 'false'
-  return ''
+  return 'inherit'
 }
 
 function sensitiveValue(name: string): string {
@@ -98,7 +98,7 @@ function sensitiveValue(name: string): string {
   if (value === true) return 'true'
   if (value === 'partial') return 'partial'
   if (value === false) return 'false'
-  return ''
+  return 'inherit'
 }
 
 function inheritedMulti(): string {
@@ -157,9 +157,9 @@ function inheritedSensitive(): string {
           class="topic-multi"
           :model-value="multiValue(row.name)"
           aria-label="多值"
-          @update:model-value="(value: string) => patchSpec(row.name, 'multi', value === '' ? '' : value === 'true')"
+          @update:model-value="(value: string) => patchSpec(row.name, 'multi', value === 'inherit' ? '' : value === 'true')"
         >
-          <el-option :label="`继承（${inheritedMulti()}）`" value="" />
+          <el-option :label="`继承（${inheritedMulti()}）`" value="inherit" />
           <el-option label="多值（同主题允许多条）" value="true" />
           <el-option label="单值（同主题只留一条）" value="false" />
         </el-select>
@@ -167,9 +167,9 @@ function inheritedSensitive(): string {
           class="topic-sensitive"
           :model-value="sensitiveValue(row.name)"
           aria-label="敏感"
-          @update:model-value="(value: string) => patchSpec(row.name, 'sensitive', value === '' ? '' : value === 'true' ? true : value === 'false' ? false : 'partial')"
+          @update:model-value="(value: string) => patchSpec(row.name, 'sensitive', value === 'inherit' ? '' : value === 'true' ? true : value === 'false' ? false : 'partial')"
         >
-          <el-option :label="`继承（${inheritedSensitive()}）`" value="" />
+          <el-option :label="`继承（${inheritedSensitive()}）`" value="inherit" />
           <el-option label="sensitive" value="true" />
           <el-option label="partial" value="partial" />
           <el-option label="false" value="false" />

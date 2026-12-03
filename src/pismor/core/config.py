@@ -3,6 +3,10 @@ from pathlib import Path
 import typing
 import yaml
 
+# 装配/归并阈值默认值：只在配置 dataclass 声明一次，其它模块引用常量。
+DEFAULT_TABOO_MERGE_THRESHOLD = 40
+DEFAULT_PER_TOPIC_LIMIT = 8
+
 
 def _rule(*, lo=None, hi=None, integer=False, restart=False, readonly=False, path=False):
     """字段规则元数据：校验边界与热更新行为的唯一声明处。
@@ -116,7 +120,11 @@ class AssemblerSettings:
     # merge_task 时 taboo 预算占比
     taboo_budget_share: float = field(default=0.6, metadata=_rule(lo=0, hi=1))
     # taboo 存活条数超过此值触发归并任务（装配与日批同源）
-    taboo_merge_threshold: int = field(default=40, metadata=_rule(lo=0, integer=True))
+    taboo_merge_threshold: int = field(
+        default=DEFAULT_TABOO_MERGE_THRESHOLD, metadata=_rule(lo=0, integer=True))
+    # 装配时同一 (维度, 主题) 最多注入几条；多值主题防止单主题吃满预算
+    per_topic_limit: int = field(
+        default=DEFAULT_PER_TOPIC_LIMIT, metadata=_rule(lo=1, integer=True))
     # BM25 词法索引分词器："jieba" | "bigram"（切换需 rebuild）
     tokenizer: str = field(default="jieba", metadata=_rule(restart=True))
     # 相关集召回条数

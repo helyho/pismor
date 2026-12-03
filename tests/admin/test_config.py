@@ -168,6 +168,15 @@ def test_taxonomy_disabled_topic_must_be_subset(tmp_path):
     assert any("不在 topics" in item for item in result["errors"])
 
 
+def test_settings_validate_rejects_zero_per_topic_limit():
+    settings = load_settings(Path("config/settings.example.yaml"))
+    raw = settings_to_data(settings)
+    raw["assembler"]["per_topic_limit"] = 0
+    report = validate_settings(raw, settings)
+    assert report["ok"] is False
+    assert any("per_topic_limit" in item for item in report["errors"])
+
+
 def test_settings_validate_accepts_normalized_paths():
     settings = load_settings(Path("config/settings.example.yaml"))
     raw = settings_to_data(settings)

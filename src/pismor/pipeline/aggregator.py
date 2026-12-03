@@ -20,6 +20,7 @@ import logging
 import re
 
 from pismor.core.lifecycle import IllegalTransition, alive_sql, check_transition
+from pismor.core.config import DEFAULT_TABOO_MERGE_THRESHOLD
 from pismor.core.taxonomy_edit import (
     clean_alias_candidates,
     flush_taxonomy_edits,
@@ -67,7 +68,7 @@ _ALIAS_SCHEMA = {
 def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
               degrade_days: int = 90, degrade_confidence: float = 0.7,
               taxonomy_backup_root=None, taxonomy_backup_keep: int = 30,
-              taboo_merge_threshold: int = 40,
+              taboo_merge_threshold: int = DEFAULT_TABOO_MERGE_THRESHOLD,
               expand_topic_aliases: bool = True,
               on_taxonomy_updated=None) -> dict:
     """跑全部日批扫描，返回统计计数。衰减阈值可由 settings.aggregator 配置。

@@ -26,12 +26,14 @@ def display_key(dimension: str, topic: str, variant: str = VARIANT_NORMAL,
                 seq: int = 0) -> str:
     """人类可读键，仅展示/提示词用；非唯一。
 
-    规范行为 `dimension_topic`；其余变体追加 `@variant`，同变体多行再带
+    规范行为 `dimension_topic`；normal 的 seq>0（含复核候选）追加 `:seq`，
+    避免与 seq=0 的规范行同名。其余变体追加 `@variant`，同变体多行再带
     `:seq`（seq<=1 省略），以便审计定位与 known_ids 区分轨迹/冲突行。
     不要用它做数据库引用。
     """
     if variant == VARIANT_NORMAL:
-        return f"{dimension}_{topic}"
+        suffix = f":{seq}" if seq > 0 else ""
+        return f"{dimension}_{topic}{suffix}"
     suffix = f":{seq}" if seq > 1 else ""
     return f"{dimension}_{topic}@{variant}{suffix}"
 

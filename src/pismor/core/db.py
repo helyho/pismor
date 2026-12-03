@@ -191,8 +191,7 @@ BEGIN
 END;
 
 CREATE TRIGGER trg_entries_combo_bi BEFORE INSERT ON entries
-WHEN (NEW.variant = 'normal' AND NEW.variant_seq <> 0)
-  OR (NEW.variant = 'normal' AND NEW.status = 'archived')
+WHEN (NEW.variant = 'normal' AND NEW.status = 'archived')
   OR (NEW.variant = 'trace' AND NEW.status <> 'archived')
   OR (NEW.variant = 'trace'
       AND (NEW.degraded_reason IS NOT 'superseded' OR NEW.archived_at IS NULL))
@@ -206,8 +205,7 @@ END;
 
 CREATE TRIGGER trg_entries_combo_bu
 BEFORE UPDATE OF variant, variant_seq, status, degraded_reason, archived_at ON entries
-WHEN (NEW.variant = 'normal' AND NEW.variant_seq <> 0)
-  OR (NEW.variant = 'normal' AND NEW.status = 'archived')
+WHEN (NEW.variant = 'normal' AND NEW.status = 'archived')
   OR (NEW.variant = 'trace' AND NEW.status <> 'archived')
   OR (NEW.variant = 'trace'
       AND (NEW.degraded_reason IS NOT 'superseded' OR NEW.archived_at IS NULL))

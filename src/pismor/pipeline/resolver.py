@@ -58,7 +58,9 @@ def resolve(conn, user_source, user_id, candidates, llm):
             continue
         existing = conn.execute(
             "SELECT * FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
-            " AND variant='normal' AND status!='archived'",
+            " AND variant='normal' AND status!='archived'"
+            # 同键多 normal（pending 候选按 seq 排队）时优先演进 active/degraded 规范行
+            " ORDER BY CASE WHEN status='pending_review' THEN 1 ELSE 0 END, variant_seq",
             (user_source, user_id, c["dimension"], c["topic"])).fetchone()
         if existing is None:
             target = judge_with_taboo(conn, user_source, user_id, c, llm, strict=False)
@@ -71,7 +73,8 @@ def resolve(conn, user_source, user_id, candidates, llm):
         if existing["status"] == "pending_review":
             # 待复核行不阻塞演进（I-2）：新证据直接演进，待复核快照由写入器移入复核队列
             actions.append({"op": "UPDATE", "candidate": c,
-                            "target": (existing["dimension"], existing["topic"])})
+                            "target": (existing["dimension"], existing["topic"]),
+                            "target_id": existing["id"]})
             continue
         taboo_row = _same_topic_taboo(conn, user_source, user_id, c)
         resolution = llm.chat_json(RESOLVE_SYSTEM, RESOLVE_USER.format(
@@ -81,11 +84,14 @@ def resolve(conn, user_source, user_id, candidates, llm):
         op = resolution.get("decision")
         target = (existing["dimension"], existing["topic"])
         if op == "UPDATE":
-            actions.append({"op": "UPDATE", "candidate": c, "target": target})
+            actions.append({"op": "UPDATE", "candidate": c, "target": target,
+                            "target_id": existing["id"]})
         elif op == "CONFLICT":
+            # 跨维度互斥沿用 tuple：目标可能是对端维度，id 定位留给同键演进路径
             actions.append({"op": "CONFLICT", "candidate": c, "target": target})
         else:
-            actions.append({"op": "NOOP", "candidate": c, "target": target})
+            actions.append({"op": "NOOP", "candidate": c, "target": target,
+                            "target_id": existing["id"]})
     return actions
 
 

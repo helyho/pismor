@@ -146,7 +146,7 @@ def _status_consistency(conn):
         ("variant='conflict' AND status NOT IN ('active','degraded','archived')",
          "conflict 行非法状态"),
         ("variant='snapshot' AND status!='pending_review'", "快照行必 pending_review"),
-        ("variant='normal' AND variant_seq<>0", "normal 行 seq 必为 0"),
+        # normal 多行由六元组唯一键保证 seq 不重复，seq>0 合法（pending 候选排队），不设上限检查
         ("variant='normal' AND status='archived'",
          "normal 行不得 archived（归档必转 trace，否则占用 normal 唯一槽位）"),
         ("variant='orphan' AND status NOT IN ('orphan_topic','pending_review')",

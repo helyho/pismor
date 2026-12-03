@@ -197,6 +197,15 @@ def test_status_consistency_normal_archived_flagged(conn, taxonomy):
     assert any("normal" in d and "archived" in d for d in details)
 
 
+def test_normal_seq_above_zero_not_flagged(conn, taxonomy):
+    """normal 多行由唯一键保证 seq 不重复：seq=1 的复核候选不再算一致性违规。"""
+    seed_entry(conn, variant_seq=1, status="pending_review")
+
+    out = run_audit(conn, taxonomy)
+
+    assert "status_consistency" not in rules(out)
+
+
 def test_flag_violations_skips_conflict_rows(conn, taxonomy):
     """审计标记只处置 normal 行：conflict 副本转 pending_review 会违反状态约束，并被 14 天清理。"""
     entry_id = seed_entry(conn, variant="conflict", status="active")

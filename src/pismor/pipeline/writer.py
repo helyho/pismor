@@ -1,7 +1,8 @@
 """事务写入器：Action 列表 → entries + sources + embeddings 单事务落库（spec §6/§11/§12/§20）。
 
 形状裁决（计划裁决 5/6 + 上游裁决 a/b/c）：
-- 唯一键 (user_source,user_id,dimension,topic,variant,variant_seq)；normal 每键最多 1 行，
+- 唯一键 (user_source,user_id,dimension,topic,variant,variant_seq)；normal 每键至多
+  1 条 active 规范行，pending_review 候选按 seq 递增排队，
   conflict/trace/snapshot 按 variant_seq 递增共存：
   UPDATE = 原 normal 行覆盖写入新值（status 恢复 active），旧值复制为 trace 变体
   （superseded_by 指向原 id，sources 迁到 trace），审计与装配按 variant/status 过滤。
@@ -146,12 +147,14 @@ def _apply_one(conn, us, uid, action, origin_type, origin_ref, now, vectors,
                 return _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors)
         return _add(conn, us, uid, c, now, origin_type, origin_ref, vectors)
     if op == "UPDATE":
-        return _update(conn, us, uid, c, action["target"], now, origin_type, origin_ref, vectors,
-                       revive_min_confidence)
+        return _update(conn, us, uid, c, action.get("target"), now, origin_type, origin_ref,
+                       vectors, revive_min_confidence, target_id=action.get("target_id"))
     if op == "CONFLICT":
+        # 跨维度互斥用 tuple 定位（目标可能不在同键），不改 id 路径
         return _conflict(conn, us, uid, c, action["target"], now, origin_type, origin_ref, vectors)
     if op == "NOOP":
-        return _noop(conn, us, uid, action["target"], now)
+        return _noop(conn, us, uid, action.get("target"), now,
+                     target_id=action.get("target_id"))
     if op == "ORPHAN":
         return _orphan(conn, us, uid, c, now, origin_type, origin_ref, vectors)
     raise ValueError(f"unknown op: {op}")
@@ -162,8 +165,18 @@ def _fetch_row(conn, us, uid, key, *, variant=VARIANT_NORMAL):
     d, t = key
     return conn.execute(
         "SELECT * FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
-        " AND variant=?",
+        " AND variant=? ORDER BY variant_seq",
         (us, uid, d, t, variant)).fetchone()
+
+
+def _fetch_by_id(conn, us, uid, entry_id):
+    """按 entries.id 取行；查询限定同一用户，跨用户 id 不会命中。"""
+    row = conn.execute(
+        "SELECT * FROM entries WHERE user_source=? AND user_id=? AND id=?",
+        (us, uid, entry_id)).fetchone()
+    if row is not None:
+        assert row["user_source"] == us and row["user_id"] == uid
+    return row
 
 
 def _find_taboo(conn, us, uid, c):
@@ -202,15 +215,23 @@ def _add(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
 
 
 def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
-            revive_min_confidence=REVIVE_MIN_CONFIDENCE) -> bool:
+            revive_min_confidence=REVIVE_MIN_CONFIDENCE, *, target_id=None) -> bool:
     if not c.get("quote"):
         return False
-    if target is None:
-        raise IllegalTransition("UPDATE requires target")
-    d, t = target
-    old = _fetch_row(conn, us, uid, target)
-    if old is None:
-        raise IllegalTransition(f"UPDATE target not found: {target}")
+    if target_id is not None:
+        old = _fetch_by_id(conn, us, uid, target_id)
+        if old is None:
+            raise IllegalTransition(f"UPDATE target id not found: {target_id}")
+        d, t = old["dimension"], old["topic"]
+    else:
+        if target is None:
+            raise IllegalTransition("UPDATE requires target")
+        d, t = target
+        old = _fetch_row(conn, us, uid, target)
+        if old is None:
+            raise IllegalTransition(f"UPDATE target not found: {target}")
+    if old["variant"] != VARIANT_NORMAL:
+        raise IllegalTransition(f"UPDATE target not normal: {old['id']}")
     if old["status"] == "pending_review":
         # 待复核行不阻塞演进：转为 snapshot 变体继续留在队列，规范键写入新 active 行
         _release_pending(conn, us, uid, old, now)
@@ -397,6 +418,19 @@ def _next_variant_seq(conn, us, uid, d, t, variant):
     return int(row[0])
 
 
+def _next_normal_seq(conn, us, uid, dimension, topic):
+    """同键 normal 的下一个序号；空集返回 0，首条 normal 仍占 seq 0。
+
+    normal 多行靠唯一键 (user,user_id,dimension,topic,variant,variant_seq) 防重：
+    MAX+1 与「同键已有 active 规范行」共存，供 pending_review 候选排队。
+    """
+    row = conn.execute(
+        "SELECT COALESCE(MAX(variant_seq), -1) + 1 FROM entries"
+        " WHERE user_source=? AND user_id=? AND dimension=? AND topic=? AND variant=?",
+        (us, uid, dimension, topic, VARIANT_NORMAL)).fetchone()
+    return int(row[0])
+
+
 def _superseded_identity(conn, us, uid, d, t, now):
     """轨迹行序号：同 (dim,topic,trace) 取 MAX+1；时间由 archived_at 表达。"""
     return _next_variant_seq(conn, us, uid, d, t, VARIANT_TRACE)
@@ -485,11 +519,16 @@ def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -
     return bool(entry_id)
 
 
-def _noop(conn, us, uid, target, now) -> bool:
-    old = _fetch_row(conn, us, uid, target) if target is not None else None
+def _noop(conn, us, uid, target, now, *, target_id=None) -> bool:
+    if target_id is not None:
+        old = _fetch_by_id(conn, us, uid, target_id)
+        where = target_id
+    else:
+        old = _fetch_row(conn, us, uid, target) if target is not None else None
+        where = target
     if old is None:
         # 目标可能在同批前序操作中消失；跳过而非抛异常，避免整批回滚重放
-        logger.warning("noop skipped: target not found (%s)", target)
+        logger.warning("noop skipped: target not found (%s)", where)
         return False
     if old["status"] not in ("active", "degraded"):
         # 归档/待复核行不参与强化：静默 +1 是“假成功”（永不装配），跳过并留痕

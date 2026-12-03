@@ -339,7 +339,10 @@ def _record_drops(conn, us, uid, dropped, origin_type, origin_ref, now) -> int:
 
 def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
                    embedder=None) -> int:
-    """review 档候选落 pending_review 行（复核队列入口）；同 key 已有行则跳过。
+    """review 档候选落 pending_review 行（复核队列入口）。
+
+    normal 候选按 _next_normal_seq 排队：同键已有 active 规范行时落 seq=1，
+    复核候选不被唯一键吞掉；非 normal 形态（orphan）仍按原键去重跳过。
 
     观察区候选（status='orphan_topic'）按 candidate.variant 落成 'orphan'，
     复核 confirm 只转 orphan_topic，不直接 active（spec §8.2）。
@@ -361,11 +364,14 @@ def _write_pending(conn, us, uid, candidates, origin_type, origin_ref, now,
             conn.execute("SAVEPOINT pending_row")
             try:
                 entry_id = new_id()
+                variant = c.get("variant", "normal")
+                seq = (writer._next_normal_seq(conn, us, uid, c["dimension"], c["topic"])
+                       if variant == "normal" else 0)
                 conn.execute(
                     f"INSERT INTO entries ({_PENDING_COLS})"
                     " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (us, uid, c["dimension"], c["topic"], entry_id,
-                     c.get("variant", "normal"), 0, c["confidence"], "pending_review", c["body"],
+                     variant, seq, c["confidence"], "pending_review", c["body"],
                      c["summary"] or "", now, now, now, None, None,
                      c.get("topic_new"), None, 0, None,
                      c.get("review_reason"), c.get("review_reason_code")))

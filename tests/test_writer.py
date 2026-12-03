@@ -452,6 +452,48 @@ def test_pending_review_row_evolves_without_blocking(conn):
     assert conn.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 2
 
 
+def _seed_normal_seq(conn, seq, status="active", entry_id=None):
+    entry_id = entry_id or f"preference_lang_{seq}"
+    conn.execute(
+        "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,variant_seq,"
+        "confidence,status,body,summary,created_at,updated_at,last_reinforced_at,reinforcements)"
+        " VALUES ('w','u','preference','lang',?,'normal',?,0.9,?,?,?,"
+        "'2026-01-01','2026-01-01','2026-01-01',0)",
+        (entry_id, seq, status, f"值{seq}", f"值{seq}"))
+    conn.commit()
+    return entry_id
+
+
+def test_noop_by_target_id_reinforces_only_that_normal_row(conn):
+    # 同 (dimension,topic) 两条 normal（seq 0/1）：按 id 定位，另一行不被顺带强化
+    _seed_normal_seq(conn, 0)
+    _seed_normal_seq(conn, 1)
+    action = {"op": "NOOP", "candidate": full_cand("preference", "lang"),
+              "target": ("preference", "lang"), "target_id": "preference_lang_1"}
+    apply_actions(conn, "w", "u", [action], None, "text", "e1", NOW)
+
+    rows = {r["id"]: r["reinforcements"] for r in conn.execute(
+        "SELECT id, reinforcements FROM entries").fetchall()}
+    assert rows == {"preference_lang_0": 0, "preference_lang_1": 1}
+
+
+def test_write_pending_allocates_next_normal_seq(conn):
+    # 同主题已有 active 规范行：复核候选落 seq=1，不被 unique 键吞掉
+    from pismor.pipeline import runner
+    _seed_row(conn, topic="style", status="active", degrad=None, conflict_with=None)
+    cand = full_cand("preference", "style", body="回答短一点", quote="回答短一点")
+    cand["confidence"] = 0.7
+
+    n = runner._write_pending(conn, "w", "u", [cand], "text", "e2", NOW)
+
+    assert n == 1
+    rows = conn.execute(
+        "SELECT variant_seq, status FROM entries WHERE topic='style' AND variant='normal'"
+        " ORDER BY variant_seq").fetchall()
+    assert [(r["variant_seq"], r["status"]) for r in rows] == \
+        [(0, "active"), (1, "pending_review")]
+
+
 def test_vector_rows_keyed_by_four_tuple_and_sqlite_error_degrades(conn):
     conn.execute("CREATE VIRTUAL TABLE embeddings USING vec0("
                  "entry_id TEXT PRIMARY KEY, user_source TEXT, user_id TEXT, embedding float[4])")

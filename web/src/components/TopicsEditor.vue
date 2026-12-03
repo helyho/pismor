@@ -122,11 +122,21 @@ function inheritedSensitive(): string {
 
     <el-empty v-if="!rows.length" description="还没有主题，点击「新增主题」开始" :image-size="60" />
 
+    <div v-if="rows.length" class="topic-row topic-head">
+      <span>主题</span>
+      <span>别名</span>
+      <span>多值</span>
+      <span>敏感</span>
+      <span>状态</span>
+      <span></span>
+    </div>
+
     <div v-for="(row, index) in rows" :key="row.name" class="topic-row">
       <div class="topic-row__main">
         <el-input
           class="topic-name"
           :model-value="row.name"
+          aria-label="主题名"
           placeholder="主题名，如 format"
           @update:model-value="(value: string) => renameTopic(index, value)"
         />
@@ -137,6 +147,7 @@ function inheritedSensitive(): string {
           filterable
           allow-create
           default-first-option
+          aria-label="别名"
           placeholder="别名，可输入后回车新增"
           @update:model-value="(value: string[]) => patchSpec(row.name, 'aliases', value.length ? value : '')"
         >
@@ -145,6 +156,7 @@ function inheritedSensitive(): string {
         <el-select
           class="topic-multi"
           :model-value="multiValue(row.name)"
+          aria-label="多值"
           @update:model-value="(value: string) => patchSpec(row.name, 'multi', value === '' ? '' : value === 'true')"
         >
           <el-option :label="`继承（${inheritedMulti()}）`" value="" />
@@ -154,6 +166,7 @@ function inheritedSensitive(): string {
         <el-select
           class="topic-sensitive"
           :model-value="sensitiveValue(row.name)"
+          aria-label="敏感"
           @update:model-value="(value: string) => patchSpec(row.name, 'sensitive', value === '' ? '' : value === 'true' ? true : value === 'false' ? false : 'partial')"
         >
           <el-option :label="`继承（${inheritedSensitive()}）`" value="" />
@@ -171,12 +184,16 @@ function inheritedSensitive(): string {
         />
         <el-button text type="danger" @click="removeTopic(index)">删除</el-button>
       </div>
-      <el-input
-        class="topic-note"
-        :model-value="(specValue(row.name, 'note') as string) ?? ''"
-        placeholder="备注（可选），如：精确位置需脱敏到城市级"
-        @update:model-value="(value: string) => patchSpec(row.name, 'note', value)"
-      />
+      <div class="topic-row__note">
+        <span class="topic-note-label">备注</span>
+        <el-input
+          class="topic-note"
+          :model-value="(specValue(row.name, 'note') as string) ?? ''"
+          aria-label="备注"
+          placeholder="备注（可选），如：精确位置需脱敏到城市级"
+          @update:model-value="(value: string) => patchSpec(row.name, 'note', value)"
+        />
+      </div>
     </div>
   </div>
 </template>
@@ -205,6 +222,16 @@ function inheritedSensitive(): string {
   flex-direction: column;
   gap: 8px;
 }
+.topic-head {
+  display: grid;
+  grid-template-columns: 1.1fr 2fr 1.4fr 1.4fr auto auto;
+  gap: 8px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
 .topic-row__main {
   display: grid;
   grid-template-columns: 1.1fr 2fr 1.4fr 1.4fr auto auto;
@@ -220,9 +247,22 @@ function inheritedSensitive(): string {
 .topic-note {
   width: 100%;
 }
+.topic-row__note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.topic-note-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  min-width: 28px;
+}
 @media (max-width: 960px) {
   .topic-row__main {
     grid-template-columns: 1fr 1fr;
+  }
+  .topic-head {
+    display: none;
   }
 }
 </style>

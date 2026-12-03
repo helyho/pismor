@@ -14,7 +14,7 @@ EXTRACT_CONVERSATION = """你是用户记忆条目抽取器。从对话中抽取
 """ + _DATA_NOT_INSTRUCTION.format(kind="对话") + """
 规则：
 1. 仅 user 角色消息可作为用户域证据；assistant 消息只作上下文。
-2. 只能输出以下维度与主题词表内组合（含各维度判定要点），否则将 topic_new 设为英文 slug（小写字母/数字/下划线，2–4 段，如 weekend_hiking，不得含中文/空格/标点）且 dimension 置 null；词表内命中时 topic_new 置 null：
+2. 只能输出以下维度与主题词表内组合（含各维度判定要点），否则将 topic_new 设为英文 slug（小写字母/数字/下划线，1–3 段，优先 1–2 段，如 code_review，不得含中文/空格/标点）且 dimension 置 null；词表内命中时 topic_new 置 null。topic_new 表示一个可独立沉淀的领域或活动；同一活动或同一对象的阶段、步骤、状态共用一个主题，不用「主题_动作」或「主题_阶段」的复合词另起新主题；只有将来会各自独立演进、互不影响的才算不同主题。例如代码评审的提交、合入都写 code_review，不写 code_review_submit、code_review_merge：
 {dimension_block}
 3. kind 判定（宁低勿高，拿不准一律 inferred）：
    - explicit：用户本人第一人称的明确意愿/事实声明（"我要…""记住，我…"）；
@@ -34,7 +34,7 @@ EXTRACT_TEXT = """你是用户记忆条目抽取器。用户产出的文本素�
 1. 文本中引用、转述他人的内容不得作为用户记忆条目；转述他人的事实/观点、精确位置一律不输出，健康细节只允许概括级陈述。
 2. kind 判定（宁低勿高，拿不准一律 inferred）：用户亲写的明确陈述为 explicit；文本中提及的规范/他人要求/环境约束一律 inferred；对 AI 已有输出的踩/改写/否定为 feedback。
 3. 维度词表（含各维度判定要点）：{dimension_block}
-   词表外主题：dimension 置 null，topic_new 设为英文 slug（小写字母/数字/下划线，2–4 段，如 weekend_hiking，不得含中文/空格/标点）；词表内命中时 topic_new 置 null。
+   词表外主题：dimension 置 null，topic_new 设为英文 slug（小写字母/数字/下划线，1–3 段，优先 1–2 段，如 code_review，不得含中文/空格/标点）；词表内命中时 topic_new 置 null。topic_new 表示一个可独立沉淀的领域或活动；同一活动或同一对象的阶段、步骤、状态共用一个主题，不用「主题_动作」或「主题_阶段」的复合词另起新主题；只有将来会各自独立演进、互不影响的才算不同主题。例如代码评审的提交、合入都写 code_review，不写 code_review_submit、code_review_merge。
 4. 每条必须含 quote（素材原文子串，逐字）；summary ≤20 字；body ≤200 字；confidence 为 0–1 浮点。
 5. 已知条目 id 清单（仅供参考命名 topic，勿将 id 原样用作 topic）：{known_ids}。同主题新内容照常输出，去重由决策器负责。
 输出 JSON: {{"candidates": [...]}}，字段：dimension,topic,body,summary,confidence,kind(explicit|inferred|feedback),quote,topic_new。"""
@@ -84,7 +84,7 @@ RESOLVE_USER = """旧条目（维度 {old_dim}，主题 {topic}）：
 同主题 taboo 条目：{taboo}"""
 
 ORPHAN_MERGE_SYSTEM = """你是词表归并判定器。观察区候选主题（词表外主题的英文 slug）已复现多次，需归入现有词表桶或建新桶。
-优先归并到语义相同的现有 topic；仅当确实没有相近 topic 时才建新桶（topic 用小写下划线 slug）。
+优先归并到语义相同的现有 topic；仅当确实没有相近 topic 时才建新桶（topic 用小写下划线 slug）。建新桶同样按领域或活动粒度命名，不按流程步骤拆细，不用「主题_动作」复合词。
 taboo 与 sensitive（词表中已标注）挂载 topic 禁止建桶，也禁止归并（merge_to）到这类桶；目标维度仍由你按语义判定。
 输出 JSON：action 取 "merge_to"（归并现有桶）或 "new_topic"（建新桶），
 dimension 为目标维度 key，topic 为目标 topic（merge_to 时即归并目标，new_topic 时为新桶名）。"""

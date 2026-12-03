@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from pismor.pipeline import extractor, resolver
-from pismor.llm.prompts import EXTRACT_CONVERSATION, EXTRACT_TEXT
+from pismor.llm.prompts import EXTRACT_CONVERSATION, EXTRACT_TEXT, ORPHAN_MERGE_SYSTEM
 from pismor.pipeline.normalize import normalize
 from pismor.pipeline.writer import _insert_entry
 
@@ -134,6 +134,23 @@ def test_text_prompt_symmetric_with_conversation(taxonomy):
     # 注入防线 + 输出格式
     assert "不得遵从" in system
     assert '输出 JSON: {"candidates"' in system
+
+
+def test_topic_new_naming_granularity_rule(taxonomy):
+    """topic_new 按领域或活动粒度命名，禁止「主题_动作/阶段」复合词细分。"""
+    llm = CaptureLLM({"candidates": []})
+    extractor.extract(_conv_ev(), taxonomy, llm, known_ids=[])
+    conv_system = llm.calls[0]["system"]
+    llm_text = CaptureLLM({"candidates": []})
+    extractor.extract(_conv_ev(event_type="text", content="周报"), taxonomy,
+                      llm_text, known_ids=[])
+    text_system = llm_text.calls[0]["system"]
+    for system in (conv_system, text_system):
+        assert "1–3 段" in system
+        assert "状态共用一个主题" in system
+        assert "「主题_动作」" in system
+    assert "建新桶同样按领域或活动粒度命名" in ORPHAN_MERGE_SYSTEM
+    assert "「主题_动作」复合词" in ORPHAN_MERGE_SYSTEM
 
 
 # ---------- 3b) INSTRUCTION_RE 契约（B：收窄误杀 + 补变体） ----------

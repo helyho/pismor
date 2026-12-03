@@ -750,10 +750,30 @@ def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
                 "warnings": checked.warnings, "conflicts": [],
                 "errors": checked.errors}
 
+    dim_obj = taxonomy.dimensions.get(dimension)
+    multi = bool(dim_obj and normalized in dim_obj.topics and dim_obj.is_multi(normalized))
     existing = find_same_key(conn, user_source, user_id, dimension, normalized)
     if existing is not None:
-        # 归档行已转 trace，不占 normal 槽位；此处只剩活着的规范行
-        raise EntryExistsError(existing)
+        if not multi:
+            # 归档行已转 trace，不占 normal 槽位；此处只剩活着的规范行
+            raise EntryExistsError(existing)
+        from pismor.pipeline.similarity import is_same_fact
+
+        rows = conn.execute(
+            "SELECT id, dimension, topic, status, summary, confidence, updated_at, body"
+            " FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
+            " AND variant='normal'",
+            (user_source, user_id, dimension, normalized)).fetchall()
+        duplicate = next(
+            (row for row in rows if is_same_fact(row["body"], body)), None)
+        if duplicate is not None:
+            raise EntryExistsError({k: duplicate[k] for k in (
+                "id", "dimension", "topic", "status", "summary", "confidence",
+                "updated_at")})
+    max_rowid = conn.execute(
+        "SELECT COALESCE(MAX(rowid), 0) FROM entries"
+        " WHERE user_source=? AND user_id=? AND dimension=? AND topic=?",
+        (user_source, user_id, dimension, normalized)).fetchone()[0]
 
     candidate = {
         "dimension": dimension,
@@ -790,15 +810,24 @@ def create_entry(conn, taxonomy, *, user_source, user_id, dimension, topic,
         raise SafetyRejectedError([FieldError(
             "body", "write_rejected", "条目未能写入：缺少原话引用，无法保存")])
 
-    # fetch_final：冲突双存时同 topic 有 normal/conflict 两行，优先取规范行
+    # fetch_final：优先取本次新写入的行（同主题多值时不能取任意规范行）
     row = conn.execute(
         "SELECT id, dimension, topic, status, confidence FROM entries"
         " WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
-        " AND variant IN ('normal','conflict')"
+        " AND variant IN ('normal','conflict') AND rowid>?"
         " ORDER BY CASE variant WHEN 'normal' THEN 0 ELSE 1 END, variant_seq DESC"
         " LIMIT 1",
-        (user_source, user_id, dimension, normalized),
+        (user_source, user_id, dimension, normalized, max_rowid),
     ).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT id, dimension, topic, status, confidence FROM entries"
+            " WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
+            " AND variant IN ('normal','conflict')"
+            " ORDER BY CASE variant WHEN 'normal' THEN 0 ELSE 1 END, variant_seq DESC"
+            " LIMIT 1",
+            (user_source, user_id, dimension, normalized),
+        ).fetchone()
     warnings = list(checked.warnings)
     conflicts: list[dict] = []
     if row is not None:

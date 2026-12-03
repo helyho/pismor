@@ -208,7 +208,9 @@ def _add(conn, us, uid, c, now, origin_type, origin_ref, vectors) -> bool:
                              origin_type=origin_type, origin_ref=origin_ref,
                              confidence=c["confidence"], degraded_reason=None,
                              conflict_with=None,
-                             variant=VARIANT_NORMAL, variant_seq=0)
+                             variant=VARIANT_NORMAL,
+                             variant_seq=_next_normal_seq(conn, us, uid,
+                                                          c["dimension"], c["topic"]))
     if entry_id:
         vectors.append((entry_id, c["body"]))
     return bool(entry_id)

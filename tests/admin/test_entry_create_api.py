@@ -711,3 +711,44 @@ def test_validate_create_predicts_degraded_on_same_topic_taboo(tmp_path):
     assert body["ok"] is True
     assert body["predicted_status"] == "degraded"
     assert any("禁忌" in w for w in body["warnings"])
+
+
+def test_topics_detail_exposes_multi_and_sensitive(tmp_path):
+    app, client, _db_path = _make_app(tmp_path)
+    body = client.get("/admin/api/entries/topics?detail=1").json()
+    assert body["taboo"]["format"]["multi"] is True
+    assert body["identity"]["occupation"]["multi"] is False
+    assert body["identity"]["region"]["sensitive"] is True
+    assert "格式" in body["taboo"]["format"]["aliases"]
+
+
+def test_create_second_entry_in_multi_topic(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    first = client.post("/admin/api/entries", json=_create_payload(
+        dimension="taboo", topic="format",
+        summary="不用表情", body="不要在回答里用 emoji",
+        quote="不要在回答里用 emoji"))
+    assert first.status_code == 201, first.text
+    second = client.post("/admin/api/entries", json=_create_payload(
+        dimension="taboo", topic="format",
+        summary="不用公式", body="别再给我写 Excel 公式",
+        quote="别再给我写 Excel 公式"))
+    assert second.status_code == 201, second.text
+    assert first.json()["id"] != second.json()["id"]
+
+    with closing(get_conn(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT id, variant_seq FROM entries WHERE dimension='taboo'"
+            " AND topic='format' AND variant='normal' ORDER BY variant_seq").fetchall()
+        assert [(r["variant_seq"]) for r in rows] == [0, 1]
+
+
+def test_create_duplicate_in_multi_topic_still_conflicts(tmp_path):
+    app, client, _db_path = _make_app(tmp_path)
+    payload = _create_payload(
+        dimension="taboo", topic="format",
+        summary="不用表情", body="不要在回答里用 emoji",
+        quote="不要在回答里用 emoji")
+    assert client.post("/admin/api/entries", json=payload).status_code == 201
+    res = client.post("/admin/api/entries", json=payload)
+    assert res.status_code == 409

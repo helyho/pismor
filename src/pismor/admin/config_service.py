@@ -246,6 +246,7 @@ def validate_taxonomy(raw: dict, current, conn) -> dict:
     priorities: set[int] = set()
     topics_by_dim: dict[str, set[str]] = {}
     disabled_by_dim: dict[str, set[str]] = {}
+    multi_by_dim: dict[str, dict[str, bool]] = {}
     for idx, dim in enumerate(dims):
         where = f"dimensions[{idx}]"
         if not isinstance(dim, dict):
@@ -356,6 +357,13 @@ def validate_taxonomy(raw: dict, current, conn) -> dict:
                 overrides.update(legacy_overrides)
         topics_by_dim[key] = set(clean_topics)
         disabled_by_dim[key] = set(clean_disabled)
+        default_multi = bool(dim.get("multi", False))
+        if isinstance(topics, dict):
+            multi_by_dim[key] = {
+                topic: bool((topics.get(topic) or {}).get("multi", default_multi))
+                for topic in clean_topics}
+        else:
+            multi_by_dim[key] = {topic: default_multi for topic in clean_topics}
         for alias, canonical in aliases.items():
             if not isinstance(alias, str) or not alias.strip():
                 errors.append(f"{where}.topic_aliases 不能包含空别名")
@@ -446,6 +454,23 @@ def validate_taxonomy(raw: dict, current, conn) -> dict:
             f"本次将硬删除 {len(affected)} 个维度/主题，影响 {sum(i['count'] for i in removed)} 条存量条目；"
             "被引用主题不能硬删除，请改为停用（disabled_topics）"
         )
+    for key, old_dim in current.dimensions.items():
+        new_multi = multi_by_dim.get(key)
+        if new_multi is None:
+            continue
+        for topic in old_dim.topics:
+            if not old_dim.is_multi(topic) or new_multi.get(topic, False):
+                continue
+            affected_users = conn.execute(
+                "SELECT COUNT(*) FROM (SELECT user_source, user_id FROM entries"
+                " WHERE dimension=? AND topic=? AND variant='normal'"
+                " AND status IN ('active','degraded','pending_review')"
+                " GROUP BY user_source, user_id HAVING COUNT(*) > 1)",
+                (key, topic)).fetchone()[0]
+            if affected_users:
+                errors.append(
+                    f"主题 {key}/{topic} 从多值改回单值前需先合并存量："
+                    f"{affected_users} 个用户存在同主题多条记忆")
     disabled = [item for item in impact if item.get("disabled")]
     if disabled:
         affected = {(item["dimension"], item["topic"]) for item in disabled}

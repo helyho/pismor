@@ -316,3 +316,28 @@ def test_taxonomy_validate_warns_alias_to_disabled_topic(tmp_path):
     result = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert result["ok"] is True
     assert any("别名会被丢弃" in item for item in result["warnings"])
+
+
+def test_taxonomy_multi_to_single_requires_merge(tmp_path):
+    client = _app(tmp_path)
+    from contextlib import closing
+
+    with closing(get_conn(tmp_path / "index.db")) as conn:
+        ts = "2026-01-01T00:00:00+00:00"
+        for seq in (0, 1):
+            conn.execute(
+                "INSERT INTO entries (user_source,user_id,dimension,topic,id,variant,"
+                "variant_seq,confidence,status,body,summary,created_at,updated_at,"
+                "last_reinforced_at) VALUES ('webchat','u1','preference','tool',?,"
+                "'normal',?,0.9,'active','b','s',?,?,?)",
+                (f"preference_tool_{seq}", seq, ts, ts, ts))
+        conn.commit()
+
+    doc = client.get("/admin/api/config/taxonomy").json()
+    data = doc["data"]
+    pref = next(dim for dim in data["dimensions"] if dim["key"] == "preference")
+    pref["topics"]["tool"]["multi"] = False
+    result = client.post(
+        "/admin/api/config/taxonomy/validate", json={"data": data}).json()
+    assert result["ok"] is False
+    assert any("从多值改回单值" in item for item in result["errors"])

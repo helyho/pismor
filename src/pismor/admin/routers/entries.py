@@ -514,11 +514,28 @@ def create_entry_endpoint(
 
 
 @router.get("/topics")
-def topics(request: Request, _principal=Depends(require("memory.read"))):
-    """词表可用主题（按维度分组）：排除 disabled_topics，供录入表单下拉。"""
+def topics(request: Request, detail: bool = False,
+           _principal=Depends(require("memory.read"))):
+    """词表可用主题（按维度分组）：排除停用主题，供录入表单下拉。
+
+    detail=1 时返回每个主题的 multi/sensitive/aliases，供配置页与录入页渲染。
+    """
     taxonomy = get_taxonomy(request)
+    if detail:
+        return {
+            dim.key: {
+                topic: {
+                    "multi": dim.is_multi(topic),
+                    "sensitive": dim.is_sensitive(topic),
+                    "aliases": [alias for alias, canonical in
+                                (dim.topic_aliases or {}).items()
+                                if canonical == topic],
+                }
+                for topic in dim.enabled_topics()
+            }
+            for dim in taxonomy.dimensions.values()
+        }
     return {
-        dim.key: [t for t in (dim.topics or [])
-                  if t not in (dim.disabled_topics or [])]
+        dim.key: list(dim.enabled_topics())
         for dim in taxonomy.dimensions.values()
     }

@@ -81,8 +81,8 @@ def test_flush_writes_alias_and_keeps_comments(tax_writable):
     before = tax_writable.path.read_text(encoding="utf-8")
     new = flush_taxonomy_edits(tax_writable, [append], label="taxonomy-alias")
     text = tax_writable.path.read_text(encoding="utf-8")
-    assert "topic_aliases:" in text and "沟通方式" in text
-    assert "停用主题" in text  # 注释仍在
+    assert "aliases:" in text and "沟通方式" in text
+    assert "主题白名单" in text  # 注释仍在
     assert before != text
     assert new.dimensions["preference"].topic_aliases["沟通方式"] == dim.topics[0]
 
@@ -112,7 +112,10 @@ def test_flush_does_not_overwrite_existing_alias(tax_writable):
     data, _text, version = read_yaml(tax_writable.path)
     for d in data["dimensions"]:
         if d["key"] == "preference":
-            d.setdefault("topic_aliases", {})["别称"] = dim.topics[1]
+            topics = d["topics"]
+            spec = topics.get(dim.topics[1]) or {}
+            spec.setdefault("aliases", []).append("别称")
+            topics[dim.topics[1]] = spec
     write_config(tax_writable.path, dump_yaml(data), expected_version=version)
     new = flush_taxonomy_edits(tax_writable, [append])
     assert new.dimensions["preference"].topic_aliases["别称"] == dim.topics[1]

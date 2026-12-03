@@ -270,90 +270,136 @@ def validate_taxonomy(raw: dict, current, conn) -> dict:
         else:
             priorities.add(priority)
         topics = dim.get("topics")
-        if not isinstance(topics, list) or not topics:
-            errors.append(f"{where}.topics 必须是非空列表")
-            topics = []
-        clean_topics = []
-        for topic in topics:
-            if not isinstance(topic, str) or not topic.strip():
-                errors.append(f"{where}.topics 不能包含空字符串")
-                continue
-            if topic in clean_topics:
-                errors.append(f"{where}.topics 重复: {topic}")
-            clean_topics.append(topic)
-        topics_by_dim[key] = set(clean_topics)
-        disabled = dim.get("disabled_topics")
-        if disabled is None:
-            disabled = []
-        if not isinstance(disabled, list):
-            errors.append(f"{where}.disabled_topics 必须是列表")
-            disabled = []
-        clean_disabled = []
-        for topic in disabled:
-            if not isinstance(topic, str) or not topic.strip():
-                errors.append(f"{where}.disabled_topics 不能包含空字符串")
-                continue
-            if topic in clean_disabled:
-                errors.append(f"{where}.disabled_topics 重复: {topic}")
-            if topic not in clean_topics:
-                errors.append(f"{where}.disabled_topics.{topic} 不在 topics 中；停用主题必须保留在 topics 内")
-            clean_disabled.append(topic)
-        disabled_by_dim[key] = set(clean_disabled)
-        aliases = dim.get("topic_aliases")
-        if aliases is None:
-            aliases = {}
-        if not isinstance(aliases, dict):
-            errors.append(f"{where}.topic_aliases 必须是 mapping")
-        else:
-            for alias, canonical in aliases.items():
-                if not isinstance(alias, str) or not alias.strip():
-                    errors.append(f"{where}.topic_aliases 不能包含空别名")
-                    continue
-                if alias in clean_topics:
-                    errors.append(
-                        f"{where}.topic_aliases.{alias} 与 topics 中的主题同名；"
-                        "别名会覆盖白名单主题原义，请改用其他别名"
-                    )
-                if not isinstance(canonical, str) or not canonical.strip():
-                    errors.append(f"{where}.topic_aliases.{alias} 必须是非空字符串")
-                elif canonical not in clean_topics:
-                    errors.append(f"{where}.topic_aliases.{alias} 指向的 {canonical} 不在 topics 中")
-                elif canonical in clean_disabled:
-                    warnings.append(
-                        f"{where}.topic_aliases.{alias} 指向已停用主题 {canonical}，别名会被丢弃"
-                    )
-        overrides = dim.get("topic_overrides") or {}
-        if not isinstance(overrides, dict):
-            errors.append(f"{where}.topic_overrides 必须是 mapping")
-        else:
-            for topic in overrides:
+        clean_topics: list[str] = []
+        aliases: dict[str, str] = {}
+        clean_disabled: list[str] = []
+        overrides: dict[str, dict] = {}
+        if isinstance(topics, dict):
+            for topic, spec in topics.items():
                 if not isinstance(topic, str) or not topic.strip():
-                    errors.append(f"{where}.topic_overrides 不能包含空主题")
+                    errors.append(f"{where}.topics 不能包含空主题")
                     continue
+                topic = topic.strip()
+                if topic in clean_topics:
+                    errors.append(f"{where}.topics 重复: {topic}")
+                clean_topics.append(topic)
+                if spec is None:
+                    spec = {}
+                if not isinstance(spec, dict):
+                    errors.append(f"{where}.topics.{topic} 必须是 mapping")
+                    continue
+                for field in sorted(set(spec) - {"aliases", "multi", "sensitive", "note", "disable"}):
+                    warnings.append(
+                        f"{where}.topics.{topic}.{field} 当前版本不参与运行逻辑")
+                alias_list = spec.get("aliases")
+                if alias_list is None:
+                    alias_list = []
+                if not isinstance(alias_list, list):
+                    errors.append(f"{where}.topics.{topic}.aliases 必须是列表")
+                    alias_list = []
+                for alias in alias_list:
+                    if not isinstance(alias, str) or not alias.strip():
+                        errors.append(f"{where}.topics.{topic}.aliases 不能包含空字符串")
+                        continue
+                    alias = alias.strip()
+                    if alias in aliases and aliases[alias] != topic:
+                        errors.append(
+                            f"{where}.topics.{topic}.aliases 别名重复: {alias} 已属于 {aliases[alias]}")
+                        continue
+                    aliases[alias] = topic
+                if spec.get("disable"):
+                    clean_disabled.append(topic)
+                override = {k: spec[k] for k in ("sensitive", "note") if k in spec}
+                if override:
+                    overrides[topic] = override
+                if "multi" in spec and not isinstance(spec["multi"], bool):
+                    errors.append(f"{where}.topics.{topic}.multi 必须是布尔值")
+        else:
+            if not isinstance(topics, list) or not topics:
+                errors.append(f"{where}.topics 必须是非空列表或 mapping")
+                topics = []
+            for topic in topics:
+                if not isinstance(topic, str) or not topic.strip():
+                    errors.append(f"{where}.topics 不能包含空字符串")
+                    continue
+                if topic in clean_topics:
+                    errors.append(f"{where}.topics 重复: {topic}")
+                clean_topics.append(topic)
+            disabled = dim.get("disabled_topics")
+            if disabled is None:
+                disabled = []
+            if not isinstance(disabled, list):
+                errors.append(f"{where}.disabled_topics 必须是列表")
+                disabled = []
+            for topic in disabled:
+                if not isinstance(topic, str) or not topic.strip():
+                    errors.append(f"{where}.disabled_topics 不能包含空字符串")
+                    continue
+                if topic in clean_disabled:
+                    errors.append(f"{where}.disabled_topics 重复: {topic}")
                 if topic not in clean_topics:
-                    errors.append(f"{where}.topic_overrides.{topic} 不在 topics 中")
-                override = overrides[topic]
-                if not isinstance(override, dict):
-                    errors.append(f"{where}.topic_overrides.{topic} 必须是 mapping")
-                    continue
-                for field in sorted(set(override) - {"sensitive", "note"}):
-                    warnings.append(
-                        f"{where}.topic_overrides.{topic}.{field} 当前版本不参与运行逻辑，"
-                        "只有 sensitive/note 生效"
-                    )
-                sensitive = override.get("sensitive")
-                if (
-                    sensitive is not None
-                    and not isinstance(sensitive, bool)
-                    and sensitive != "partial"
-                ):
-                    warnings.append(
-                        f"{where}.topic_overrides.{topic}.sensitive 建议用布尔值或 partial；"
-                        "其他真值会按敏感处理"
-                    )
-                note = override.get("note")
-                if note is not None and not isinstance(note, str):
-                    warnings.append(f"{where}.topic_overrides.{topic}.note 建议为字符串")
+                    errors.append(f"{where}.disabled_topics.{topic} 不在 topics 中；停用主题必须保留在 topics 内")
+                clean_disabled.append(topic)
+            legacy_aliases = dim.get("topic_aliases")
+            if legacy_aliases is None:
+                legacy_aliases = {}
+            if not isinstance(legacy_aliases, dict):
+                errors.append(f"{where}.topic_aliases 必须是 mapping")
+            else:
+                aliases.update(legacy_aliases)
+            legacy_overrides = dim.get("topic_overrides")
+            if legacy_overrides is None:
+                legacy_overrides = {}
+            if not isinstance(legacy_overrides, dict):
+                errors.append(f"{where}.topic_overrides 必须是 mapping")
+            else:
+                overrides.update(legacy_overrides)
+        topics_by_dim[key] = set(clean_topics)
+        disabled_by_dim[key] = set(clean_disabled)
+        for alias, canonical in aliases.items():
+            if not isinstance(alias, str) or not alias.strip():
+                errors.append(f"{where}.topic_aliases 不能包含空别名")
+                continue
+            if alias in clean_topics:
+                errors.append(
+                    f"{where}.topic_aliases.{alias} 与 topics 中的主题同名；"
+                    "别名会覆盖白名单主题原义，请改用其他别名"
+                )
+            if not isinstance(canonical, str) or not canonical.strip():
+                errors.append(f"{where}.topic_aliases.{alias} 必须是非空字符串")
+            elif canonical not in clean_topics:
+                errors.append(f"{where}.topic_aliases.{alias} 指向的 {canonical} 不在 topics 中")
+            elif canonical in clean_disabled:
+                warnings.append(
+                    f"{where}.topic_aliases.{alias} 指向已停用主题 {canonical}，别名会被丢弃"
+                )
+        for topic, override in overrides.items():
+            if not isinstance(topic, str) or not topic.strip():
+                errors.append(f"{where}.topic_overrides 不能包含空主题")
+                continue
+            if topic not in clean_topics:
+                errors.append(f"{where}.topic_overrides.{topic} 不在 topics 中")
+            if not isinstance(override, dict):
+                errors.append(f"{where}.topic_overrides.{topic} 必须是 mapping")
+                continue
+            for field in sorted(set(override) - {"sensitive", "note"}):
+                warnings.append(
+                    f"{where}.topic_overrides.{topic}.{field} 当前版本不参与运行逻辑，"
+                    "只有 sensitive/note 生效"
+                )
+            sensitive = override.get("sensitive")
+            if (
+                sensitive is not None
+                and not isinstance(sensitive, bool)
+                and sensitive != "partial"
+            ):
+                warnings.append(
+                    f"{where}.topic_overrides.{topic}.sensitive 建议用布尔值或 partial；"
+                    "其他真值会按敏感处理"
+                )
+            note = override.get("note")
+            if note is not None and not isinstance(note, str):
+                warnings.append(f"{where}.topic_overrides.{topic}.note 建议为字符串")
 
     cases = raw.get("regression_cases") or []
     if not isinstance(cases, list):

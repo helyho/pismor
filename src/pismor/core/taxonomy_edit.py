@@ -81,16 +81,38 @@ def flush_taxonomy_edits(
                 if d.get("key") != a.get("dim"):
                     continue
                 topics = d.get("topics")
-                if topics is None:
-                    d["topics"] = topics = []
-                for topic in a.get("topics") or []:
-                    if topic not in topics:
-                        topics.append(topic)
-                aliases = d.get("topic_aliases")
-                if aliases is None and a.get("aliases"):
-                    d["topic_aliases"] = aliases = {}
-                for alias, canonical in (a.get("aliases") or {}).items():
-                    aliases.setdefault(alias, canonical)
+                if isinstance(topics, dict):
+                    # 新格式：主题属性内聚，新增主题和别名都写进主题自身。
+                    for topic in a.get("topics") or []:
+                        topics.setdefault(topic, {})
+                    for alias, canonical in (a.get("aliases") or {}).items():
+                        # 别名已被其他主题占用：保持先写者，避免重复别名。
+                        if any(
+                            alias in ((spec or {}).get("aliases") or [])
+                            for spec in topics.values() if isinstance(spec, dict)
+                        ):
+                            continue
+                        spec = topics.get(canonical)
+                        if not isinstance(spec, dict):
+                            spec = {}
+                            topics[canonical] = spec
+                        aliases = spec.get("aliases")
+                        if not isinstance(aliases, list):
+                            aliases = []
+                            spec["aliases"] = aliases
+                        if alias not in aliases:
+                            aliases.append(alias)
+                else:
+                    if topics is None:
+                        d["topics"] = topics = []
+                    for topic in a.get("topics") or []:
+                        if topic not in topics:
+                            topics.append(topic)
+                    aliases = d.get("topic_aliases")
+                    if aliases is None and a.get("aliases"):
+                        d["topic_aliases"] = aliases = {}
+                    for alias, canonical in (a.get("aliases") or {}).items():
+                        aliases.setdefault(alias, canonical)
             if a.get("case"):
                 data.setdefault("regression_cases", []).append(a["case"])
         try:

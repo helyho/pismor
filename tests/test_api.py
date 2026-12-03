@@ -793,7 +793,7 @@ def test_review_decision_writes_alias(writable_client, writable_settings):
     assert "_pending_alias" not in r.json()
     raw = yaml.safe_load(writable_settings.taxonomy_path.read_text(encoding="utf-8"))
     pref = next(d for d in raw["dimensions"] if d["key"] == "preference")
-    assert pref["topic_aliases"]["手工模型"] == canon
+    assert "手工模型" in pref["topics"][canon]["aliases"]
     store = writable_client.app.state.taxonomy_store.current()
     assert store.dimensions["preference"].topic_aliases["手工模型"] == canon
 

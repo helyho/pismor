@@ -439,7 +439,7 @@ def test_admin_review_writes_alias(tmp_path):
     assert r.status_code == 200
     raw = yaml.safe_load(tax_path.read_text(encoding="utf-8"))
     pref = next(d for d in raw["dimensions"] if d["key"] == "preference")
-    assert pref["topic_aliases"]["手工模型"] == canon
+    assert "手工模型" in pref["topics"][canon]["aliases"]
     store = client.app.state.taxonomy_store.current()
     assert store.dimensions["preference"].topic_aliases["手工模型"] == canon
 

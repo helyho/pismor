@@ -719,7 +719,7 @@ def test_merge_to_writes_alias(conn, taxonomy_writable, fake_llm_merge):
     assert pref.topic_aliases["回复要简短"] == "lang"
     raw = yaml.safe_load(taxonomy_writable.path.read_text(encoding="utf-8"))
     pref_raw = next(d for d in raw["dimensions"] if d["key"] == "preference")
-    assert pref_raw["topic_aliases"]["回复要简短"] == "lang"
+    assert "回复要简短" in pref_raw["topics"]["lang"]["aliases"]
 
 
 def test_new_topic_writes_alias(conn, taxonomy_writable, fake_llm_new_topic):
@@ -753,7 +753,8 @@ def test_alias_reverted_when_transaction_fails(conn, taxonomy_writable,
     assert "回复要简短" not in taxonomy_writable.dimensions["preference"].topic_aliases
     raw = yaml.safe_load(taxonomy_writable.path.read_text(encoding="utf-8"))
     pref_raw = next(d for d in raw["dimensions"] if d["key"] == "preference")
-    assert "回复要简短" not in (pref_raw.get("topic_aliases") or {})
+    assert all("回复要简短" not in ((spec or {}).get("aliases") or [])
+               for spec in pref_raw["topics"].values())
 
 
 
@@ -819,7 +820,7 @@ def test_new_topic_expanded_aliases_written(conn, taxonomy_writable):
         assert pref.topic_aliases[alias] == "brevity"
     raw = yaml.safe_load(taxonomy_writable.path.read_text(encoding="utf-8"))
     pref_raw = next(d for d in raw["dimensions"] if d["key"] == "preference")
-    assert pref_raw["topic_aliases"]["回答简洁"] == "brevity"
+    assert "回答简洁" in pref_raw["topics"]["brevity"]["aliases"]
     assert stats["aliases_added"] == 4
     call = _alias_calls(llm)[0]
     assert "英文 slug" in call[0]           # canonical 语言约束在 system

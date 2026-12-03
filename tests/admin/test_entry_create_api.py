@@ -635,7 +635,8 @@ def test_topics_excludes_disabled(tmp_path):
     # 第一处 disabled_topics 属 taboo 维度 → 停用 format
     custom = tmp_path / "taxonomy.yaml"
     custom.write_text(taxonomy_text.replace(
-        "    disabled_topics: []", "    disabled_topics: [format]", 1))
+        "        aliases: [输出格式, 格式, 不要表格]",
+        "        aliases: [输出格式, 格式, 不要表格]\n        disable: true", 1))
     app, client, db_path = _make_app(tmp_path, taxonomy_path=custom)
 
     res = client.get("/admin/api/entries/topics")

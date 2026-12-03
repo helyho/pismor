@@ -1,6 +1,6 @@
 meta:  # 词表元信息
   scenario: general_chat          # 当前版本仅作说明，不参与运行逻辑
-  version: 3                     # v3：guidance 压缩到注入上限内 + topic 语义补齐 + 别名扩充
+  version: 4                     # v4：主题属性内聚（aliases/multi/sensitive/disable 一处配置）
   entry_language: follow_source   # 当前版本仅作说明，不参与运行逻辑
   id_pattern: "{dimension}_{topic}"  # 当前版本仅作说明，不参与运行逻辑
   auto_activate: true            # orphan_topic 启用时自动写入词表(附自动生成的回归样例); false=进人工队列
@@ -21,163 +21,129 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
     name: 禁忌                    # 展示名
     priority: 0                    # 装配顺序，越小越靠前；必须唯一
     sensitive: false              # true/partial/false；敏感主题不自动启用
+    multi: true                   # 维度默认：同主题允许多条独立记忆
     guidance: |                   # 抽取提示词；原样注入抽取 System Prompt（单行化后须 ≤200 字符）
       仅限用户明确的否定性表述(不要/别再/拒绝/别); 推断的"可能不喜欢"归 preference。
       quote 须含否定词。topic 为被禁对象的类别: format=输出形式(表格/公式/emoji/列表);
       tone=语气(别太正式/别客套); action=行为(别解释/别总结); tool=工具/库/CLI/编程语言;
       topic_area=话题领域(别聊某话题)。
-    topics:                                                  # 主题白名单；auto_activate 可运行期追加
-      - format
-      - tone
-      - action
-      - topic_area
-      - tool
-    disabled_topics: []          # 停用主题：仍保留在 topics 中，但不再接收新条目；存量条目保留，审计不隔离
-    topic_aliases:               # 自由 topic → 白名单 canonical；抽取时命中即改写（收敛碎片）
-      输出格式: format
-      格式: format
-      语气: tone
-      别客套: tone
-      别太正式: tone
-      别啰嗦: tone
-      不要解释: action
-      不要废话: action
-      别解释: action
-      别总结: action
+    topics:                                                  # 主题白名单；每个主题只在此处配置属性
+      format:                                                # format=输出形式；emoji 与 Excel 公式可同时成立
+        aliases: [输出格式, 格式, 不要表格]
+      tone:
+        aliases: [语气, 别客套, 别太正式, 别啰嗦]
+      action:
+        aliases: [不要解释, 不要废话, 别解释, 别总结]
+      topic_area: {}
+      tool:
+        aliases: [工具, 编程语言]
 
-      不要表格: format
   - key: identity
     name: 身份
     priority: 1
     sensitive: partial
+    multi: false                  # 职业/时区/所在地同一时刻只有一个值
     guidance: |
       稳定的身份事实, 仅接受自述或强证据, 不接受推测, 以年计变化。topic: name=名字/称谓;
       language=使用的自然语言(含希望回复的语言, 非编程语言); timezone=时区;
       occupation=职业/职位; org=组织/公司; region=所在地(仅城市级)。
     topics:
-      - name
-      - language
-      - timezone
-      - occupation
-      - org
-      - region
-    disabled_topics: []
-    topic_aliases:
-      名字: name
-      称呼: name
-      昵称: name
-      母语: language
-      自然语言: language
-      回复语言: language
-      时区: timezone
-      职业: occupation
-      职位: occupation
-      公司: org
-      单位: org
-      组织: org
-      城市: region
-      所在地: region
-      居住地: region
-    topic_overrides:  # 按主题覆盖敏感信息；key 必须在 topics 中,把某个主题标成敏感后，这个主题的条目不能自动入库，只能保留概括、压低置信，并进入人工复核
-      region: {sensitive: true, note: "精确位置需脱敏到城市级"}
+      name:
+        aliases: [名字, 称呼, 昵称]
+      language:
+        aliases: [母语, 自然语言, 回复语言]
+      timezone:
+        aliases: [时区]
+      occupation:
+        aliases: [职业, 职位]
+      org:
+        aliases: [公司, 单位, 组织]
+      region:
+        aliases: [城市, 所在地, 居住地]
+        sensitive: true           # 覆盖维度默认值 partial
+        note: 精确位置需脱敏到城市级
 
   - key: preference
     name: 偏好
     priority: 2
     sensitive: false
+    multi: false                  # 详略/语气/深度/主语言只能一条
     guidance: |
       可跨会话复用的选择倾向; 一次性要求归 context。topic: verbosity=详略/篇幅;
       style=语气措辞(自然语言); format=输出形式(肯定式; 否定式归 taboo); depth=解释深度;
       lang=用什么编程语言及版本; tool=编辑器/终端/CLI/库; framework=框架;
       code_style=代码风格(命名/缩进/类型标注)。
     topics:
-      - verbosity
-      - style
-      - format
-      - depth
-      - tool
-      - lang
-      - framework
-      - code_style
-    disabled_topics: []
-    topic_aliases:
-      详细程度: verbosity
-      篇幅: verbosity
-      详略: verbosity
-      语气: style
-      措辞: style
-      格式: format
-      输出格式: format
-      解释深度: depth
-      深度: depth
-      编程语言: lang
-      工具链: tool
-      编辑器: tool
-      框架: framework
-      代码风格: code_style
-      缩进: code_style
-      命名风格: code_style
+      verbosity:
+        aliases: [详细程度, 篇幅, 详略]
+      style:
+        aliases: [语气, 措辞, newtopic]
+      format:
+        aliases: [格式, 输出格式]
+        multi: true
+      depth:
+        aliases: [解释深度, 深度]
+      tool:
+        aliases: [工具链, 编辑器]
+        multi: true
+      lang:
+        aliases: [编程语言]
+      framework:
+        aliases: [框架]
+        multi: true
+      code_style:
+        aliases: [代码风格, 缩进, 命名风格]
+        multi: true
 
-      newtopic: style
   - key: fact
     name: 事实
     priority: 3
     sensitive: partial
+    multi: true                   # 技能/家人都可能是多条
     guidance: |
       用户第一人称陈述的客观事实; 转述他人的事实不入库。topic: family=家庭成员;
       possession=所有物/资产; event=经历/已发生; health=身体情况(仅概括);
       education=学历/就读; skill=掌握的技术/能力。长期事实归 fact, 当前任务归 context。
     topics:
-      - family
-      - possession
-      - event
-      - health
-      - education
-      - skill
-    disabled_topics: []
-    topic_aliases:
-      家人: family
-      家庭: family
-      亲属: family
-      物品: possession
-      资产: possession
-      宠物: possession
-      经历: event
-      健康: health
-      身体状况: health
-      学历: education
-      学校: education
-      专业: education
-      技能: skill
-      擅长: skill
-    topic_overrides:
-      health: {sensitive: true, note: "医疗细节拒绝入库, 仅存'有相关情况需注意'级别的概括"}
+      family:
+        aliases: [家人, 家庭, 亲属]
+      possession:
+        aliases: [物品, 资产, 宠物]
+      event:
+        aliases: [经历]
+      health:
+        aliases: [健康, 身体状况]
+        sensitive: true
+        note: 医疗细节拒绝入库, 仅存"有相关情况需注意"级别的概括
+      education:
+        aliases: [学历, 学校, 专业]
+        multi: false              # 读到硕士就覆盖本科
+      skill:
+        aliases: [技能, 擅长]
 
   - key: context
     name: 情境
     priority: 4
     sensitive: false
+    multi: false                  # 当前任务只有一条
     guidance: |
       当前任务上下文, 生命周期短。topic: current_task=正在做的任务/目标;
       constraint=规范/他人要求/环境约束(多为 inferred); one_off_request=一次性要求(这次/本次)。
       仅本次有效归此, 长期倾向归 preference。
     topics:
-      - current_task
-      - constraint
-      - one_off_request
-    disabled_topics: []
-    topic_aliases:
-      当前任务: current_task
-      本次任务: current_task
-      约束: constraint
-      规范: constraint
-      一次性要求: one_off_request
-      本次要求: one_off_request
+      current_task:
+        aliases: [当前任务, 本次任务]
+      constraint:
+        aliases: [约束, 规范]
+        multi: true               # 多条规范可以同时生效
+      one_off_request:
+        aliases: [一次性要求, 本次要求]
+        multi: true
 
 invariants:  # 文档性不变量；当前版本不参与运行逻辑
   - taboo_first: "装配顺序中 taboo 恒为第一"
   - taboo_no_overlap: "taboo 与 preference 同主题互斥时 taboo 恒胜"
-  - unique_key: "同 (用户, 维度, 主题, variant, variant_seq) 唯一；每个键的 normal 形态最多 1 行"
+  - unique_key: "同 (用户, 维度, 主题, variant, variant_seq) 唯一；multi=false 的主题 normal 最多 1 行，multi=true 的主题 normal 允许多行，variant_seq 从 0 递增"
   - quote_required: "sources[0].quote 非空且可在原始日志中定位"
   - inferred_cap: "inferred 类条目 confidence <= 0.8"
   - taboo_no_time_decay: "taboo 不参与时间衰减(见 §11)"

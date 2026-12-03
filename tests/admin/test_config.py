@@ -69,7 +69,7 @@ def test_taxonomy_save_adds_topic_and_keeps_comments(tmp_path):
     client = _app(tmp_path)
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
-    data["dimensions"][0]["topics"].append("new_topic")
+    data["dimensions"][0]["topics"]["new_topic"] = {}
     response = client.put(
         "/admin/api/config/taxonomy",
         json={"expected_version": doc["version"], "data": data},
@@ -143,14 +143,14 @@ def test_taxonomy_disabled_topic_keeps_stock_but_blocks_hard_delete(tmp_path):
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
     pref = next(dim for dim in data["dimensions"] if dim["key"] == "preference")
-    pref["topics"].remove("lang")
+    del pref["topics"]["lang"]
 
     removed = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert removed["ok"] is False
     assert any("硬删除" in item for item in removed["errors"])
 
-    pref["topics"].append("lang")
-    pref["disabled_topics"] = ["lang"]
+    pref["topics"]["lang"] = {}
+    pref["topics"]["lang"]["disable"] = True
     disabled = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert disabled["ok"] is True
     assert any("停用" in item for item in disabled["warnings"])
@@ -161,6 +161,7 @@ def test_taxonomy_disabled_topic_must_be_subset(tmp_path):
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
     pref = next(dim for dim in data["dimensions"] if dim["key"] == "preference")
+    pref["topics"] = list(pref["topics"].keys())
     pref["disabled_topics"] = ["not_in_topics"]
     result = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert result["ok"] is False
@@ -246,6 +247,7 @@ def test_taxonomy_validate_rejects_alias_not_in_topics(tmp_path):
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
     dim = next(item for item in data["dimensions"] if item["key"] == "preference")
+    dim["topics"] = list(dim["topics"].keys())
     dim.setdefault("topic_aliases", {})["错别名"] = "not_in_topics"
     result = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert result["ok"] is False
@@ -259,7 +261,7 @@ def test_taxonomy_validate_rejects_alias_shadowing_topic(tmp_path):
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
     dim = next(item for item in data["dimensions"] if item["key"] == "preference")
-    dim.setdefault("topic_aliases", {})["lang"] = "tool"
+    dim["topics"]["tool"].setdefault("aliases", []).append("lang")
     result = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert result["ok"] is False
     assert any("同名" in item for item in result["errors"])
@@ -270,8 +272,8 @@ def test_taxonomy_save_persists_topic_aliases(tmp_path):
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
     dim = data["dimensions"][0]
-    canonical = dim["topics"][0]
-    dim.setdefault("topic_aliases", {})["测试别名"] = canonical
+    canonical = next(iter(dim["topics"]))
+    dim["topics"][canonical].setdefault("aliases", []).append("测试别名")
     response = client.put(
         "/admin/api/config/taxonomy",
         json={"expected_version": doc["version"], "data": data},
@@ -287,7 +289,9 @@ def test_taxonomy_validate_warns_unknown_override_field(tmp_path):
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
     identity = next(item for item in data["dimensions"] if item["key"] == "identity")
-    identity["topic_overrides"]["region"]["extra_key"] = "x"
+    identity["topics"] = list(identity["topics"].keys())
+    identity["topic_overrides"] = {
+        "region": {"sensitive": True, "note": "n", "extra_key": "x"}}
     result = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert result["ok"] is True
     assert any("extra_key" in item for item in result["warnings"])
@@ -298,8 +302,8 @@ def test_taxonomy_validate_warns_alias_to_disabled_topic(tmp_path):
     doc = client.get("/admin/api/config/taxonomy").json()
     data = doc["data"]
     pref = next(item for item in data["dimensions"] if item["key"] == "preference")
-    pref["disabled_topics"] = ["lang"]
-    pref.setdefault("topic_aliases", {})["主语言"] = "lang"
+    pref["topics"]["lang"]["disable"] = True
+    pref["topics"]["lang"].setdefault("aliases", []).append("主语言")
     result = client.post("/admin/api/config/taxonomy/validate", json={"data": data}).json()
     assert result["ok"] is True
     assert any("别名会被丢弃" in item for item in result["warnings"])

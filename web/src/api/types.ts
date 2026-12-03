@@ -83,6 +83,7 @@ export interface ReviewEntry {
   conflict_with: string | null
   conflict_marks: string[]
   reinforcements: number
+  last_seen_at?: string | null
   archived_at: string | null
   review_reason: string | null
   review_reason_code: string | null

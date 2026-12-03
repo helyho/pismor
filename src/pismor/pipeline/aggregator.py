@@ -82,7 +82,8 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
     stats = {"activated": 0, "merged": 0, "decayed": 0, "archived": 0,
              "dropped_review": 0, "expired_clarifications": 0, "dropped_orphan": 0,
              "merge_tasks": 0, "aliases_added": 0,
-             "orphan_backlog": 0, "drops_total": 0, "drops_by_dimension": {}}
+             "orphan_backlog": 0, "drops_total": 0, "drops_by_dimension": {},
+             "drops_purged": 0}
     appends: list[dict] = []
     plans, drop_plans = _collect_orphan_plans(conn, taxonomy, now)
     _judge_orphan_plans(llm, taxonomy, plans, auto_activate=auto_activate,
@@ -98,6 +99,9 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
             stats["dropped_review"] = _drop_expired_reviews(conn, now)
             from pismor.pipeline.clarifier import expire
             stats["expired_clarifications"] = expire(conn, now, commit=False)
+            stats["drops_purged"] = conn.execute(
+                "DELETE FROM extraction_drops WHERE julianday(ts) < julianday(?) - 30",
+                (now,)).rowcount
     except Exception:
         revert_taxonomy_edits(taxonomy, appends)
         raise

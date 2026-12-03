@@ -686,6 +686,16 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               <span class="meta-label">形态序号</span>
               <span class="meta-value">{{ detail.entry.variant_seq }}</span>
             </div>
+            <div v-if="detail.entry.variant === 'orphan'" class="meta-item">
+              <span class="meta-label">命中次数</span>
+              <span class="meta-value">{{ (detail.entry.reinforcements ?? 0) + 1 }}</span>
+            </div>
+            <div v-if="detail.entry.variant === 'orphan'" class="meta-item">
+              <span class="meta-label">最近命中</span>
+              <span class="meta-value">
+                {{ detail.entry.last_seen_at ? formatDateTime(detail.entry.last_seen_at) : '—' }}
+              </span>
+            </div>
             <div class="meta-item">
               <span class="meta-label">主题</span>
               <el-select

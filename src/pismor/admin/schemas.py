@@ -90,6 +90,7 @@ class ReviewEntryOut(BaseModel):
     conflict_with: str | None = None
     conflict_marks: list[str] = Field(default_factory=list)
     reinforcements: int
+    last_seen_at: str | None = None
     archived_at: str | None = None
     review_reason: str | None = None
     review_reason_code: str | None = None

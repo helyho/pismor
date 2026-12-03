@@ -387,6 +387,21 @@ async function loadDrops() {
   }
 }
 
+function addDimensionFromDrop(row: DropSummary) {
+  const raw = (row.dimension_raw || '').trim()
+  if (!raw) return
+  addDimension()
+  const list = taxonomyDraft.value.dimensions as AnyRecord[]
+  const dim = list[list.length - 1]
+  if (dim) {
+    dim.key = raw
+    dim.name = raw
+  }
+  activeTab.value = 'taxonomy'
+  taxonomyMode.value = 'form'
+  message.value = `已把 ${raw} 填入新维度，请补充判定要点后校验并保存`
+}
+
 async function resolveDrop(row: DropSummary) {
   try {
     const query = `dimension_raw=${encodeURIComponent(row.dimension_raw ?? '')}&limit=50`
@@ -567,8 +582,9 @@ onMounted(loadDrops)
             <el-table-column label="最近出现" min-width="160">
               <template #default="{ row }">{{ formatDateTime(row.latest_ts) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="120">
+            <el-table-column label="操作" width="200">
               <template #default="{ row }">
+                <el-button size="small" @click="addDimensionFromDrop(row)">加维度</el-button>
                 <el-button size="small" @click="resolveDrop(row)">标记处理</el-button>
               </template>
             </el-table-column>

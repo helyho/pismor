@@ -921,6 +921,20 @@ def test_conflict_rows_get_reason_and_clear_on_resolve(conn):
     assert left["review_reason"] is None and left["review_reason_code"] is None
 
 
+def test_old_conflict_row_reason_points_to_opponent_topic(conn):
+    apply_actions(conn, "w", "u", [add_action("preference", "lang")], None,
+                  "text", "e1", NOW)
+    action = {"op": "CONFLICT", "target": ("preference", "lang"),
+              "candidate": full_cand("preference", "framework", body="相反表述")}
+    apply_actions(conn, "w", "u", [action], None, "text", "e2", NOW)
+    old = conn.execute(
+        "SELECT review_reason FROM entries WHERE variant='normal' AND topic='lang'").fetchone()
+    new = conn.execute(
+        "SELECT review_reason FROM entries WHERE variant='conflict' AND topic='framework'").fetchone()
+    assert "framework" in old["review_reason"]
+    assert "lang" in new["review_reason"]
+
+
 def test_merge_activation_clears_reason(conn):
     dst = _seed_row(conn, topic="style", status="pending_review", degrad=None)
     src = _seed_row(conn, topic="style2", status="active", degrad=None)

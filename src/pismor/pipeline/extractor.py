@@ -127,6 +127,7 @@ def _to_candidate(raw: dict, taxonomy, *, max_body: int = MAX_BODY) -> dict | No
     topic_new = raw.get("topic_new")
     topic = str(raw.get("topic") or "").strip()
     force_review = False
+    force_reason = None
     # 1) dimension 不在词表 → orphan（禁止发明类别）
     if not dimension or dimension not in taxonomy.dimensions:
         if not topic_new:
@@ -156,6 +157,7 @@ def _to_candidate(raw: dict, taxonomy, *, max_body: int = MAX_BODY) -> dict | No
                 topic_new = None  # 非 orphan 行不得带 topic_new（审计字段互斥）
                 status = None
                 force_review = True
+                force_reason = "taboo_orphan"
             else:
                 topic_new = topic_new or (f"{dimension}/{topic}" if topic else None)
                 if not topic_new:
@@ -167,6 +169,7 @@ def _to_candidate(raw: dict, taxonomy, *, max_body: int = MAX_BODY) -> dict | No
     # 观察区键必须是英文 slug；LLM 仍输出中文时转人工复核，由复核台归一后再进观察区。
     if dimension == "orphan" and not is_topic_slug(topic_new):
         force_review = True
+        force_reason = "orphan_slug"
     body = str(raw.get("body") or "")
     quote = str(raw.get("quote") or "")
     summary = str(raw.get("summary") or "")
@@ -197,4 +200,5 @@ def _to_candidate(raw: dict, taxonomy, *, max_body: int = MAX_BODY) -> dict | No
         cand["status"] = status
     if force_review:
         cand["force_review"] = True
+        cand["force_reason"] = force_reason
     return cand

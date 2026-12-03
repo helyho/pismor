@@ -102,11 +102,11 @@ seed_all() {
     activate_all "$u" app || { case_fail "activate_all ${u} 失败"; }
   done
 
-  # 每用户至少 10 条生效记忆
+  # 每用户至少 9 条生效记忆（LLM 会合并相近表述，10 条事件不保证 10 条生效）
   local n
   for u in "${SEED_USERS[@]}"; do
     n=$(db "SELECT count(*) FROM entries WHERE user_source='app' AND user_id='${u}' AND status IN ('active','degraded')")
-    [[ "${n:-0}" -ge 10 ]] || { case_fail "${u} 生效记忆 ${n:-0} 条，不足 10"; }
+    [[ "${n:-0}" -ge 9 ]] || { case_fail "${u} 生效记忆 ${n:-0} 条，不足 9"; }
   done
 
   # 装配可用 + 跨用户隔离：u1 的任一条目 id 不得出现在 u2 的包里

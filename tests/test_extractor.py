@@ -175,3 +175,37 @@ def test_gate_marks_review_reason():
     codes = [c["review_reason_code"] for c in review]
     assert codes == ["gate_low_confidence", "gate_inferred", "gate_force", "gate_orphan"]
     assert all(c.get("review_reason") for c in review)
+
+
+def test_gate_marks_high_confidence_feedback_with_evidence_kind_code():
+    cand = {"confidence": 0.9, "kind": "feedback", "dimension": "taboo", "topic": "lang"}
+    _, review, _ = gate([cand])
+    assert review[0]["review_reason_code"] == "gate_evidence_kind"
+    assert "feedback" in review[0]["review_reason"]
+    assert "0.90" not in review[0]["review_reason"]
+
+
+def test_gate_marks_slug_force_reason_with_its_own_code():
+    cand = {"confidence": 0.9, "kind": "explicit",
+            "force_review": True, "force_reason": "orphan_slug"}
+    _, review, _ = gate([cand])
+    assert review[0]["review_reason_code"] == "gate_orphan_slug"
+    assert "slug" in review[0]["review_reason"]
+
+
+def test_gate_keeps_taboo_force_reason_on_taboo_code():
+    cand = {"confidence": 0.9, "kind": "explicit",
+            "force_review": True, "force_reason": "taboo_orphan"}
+    _, review, _ = gate([cand])
+    assert review[0]["review_reason_code"] == "gate_force"
+    assert "taboo" in review[0]["review_reason"]
+
+
+def test_gate_inferred_reason_mentions_inferred_cap():
+    cand = {"confidence": 0.95, "kind": "inferred"}
+    _, review, _ = gate([cand], inferred_cap=0.8)
+    text = review[0]["review_reason"]
+    assert review[0]["review_reason_code"] == "gate_inferred"
+    assert "推断类证据" in text
+    assert "0.80" in text
+    assert "未达自动入档阈值" not in text

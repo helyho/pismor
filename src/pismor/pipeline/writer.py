@@ -451,6 +451,7 @@ def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -
         # 普通矛盾双存：双方 degraded(conflict_lost)、各降置信（对称性裁决）
         status, reason, confidence = "degraded", "conflict_lost", c["confidence"] * 0.8
     reason_code, reason_text = rr.build(rr.CONFLICT, topic=old["topic"])
+    old_reason_code, old_reason_text = rr.build(rr.CONFLICT, topic=c["topic"])
     conflict_seq = _next_variant_seq(conn, us, uid, c["dimension"], c["topic"],
                                      VARIANT_CONFLICT)
     entry_id = _insert_entry(conn, us, uid, c,
@@ -469,7 +470,7 @@ def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -
             "UPDATE entries SET conflict_with=?,updated_at=?,"
             "review_reason=?,review_reason_code=? WHERE id=?",
             (conflict_marks.merge(old["conflict_with"], new_mark),
-             now, reason_text, reason_code, old["id"]))
+             now, old_reason_text, old_reason_code, old["id"]))
     else:
         if old["status"] != "degraded":
             _check_transition(old["status"], "degraded")  # active→degraded；已 degraded 重复落败仅刷字段
@@ -478,7 +479,7 @@ def _conflict(conn, us, uid, c, target, now, origin_type, origin_ref, vectors) -
             "degraded_reason='conflict_lost',updated_at=?,last_reinforced_at=?,"
             "review_reason=?,review_reason_code=? WHERE id=?",
             (conflict_marks.merge(old["conflict_with"], new_mark),
-             now, now, reason_text, reason_code, old["id"]))
+             now, now, old_reason_text, old_reason_code, old["id"]))
     if taboo:
         _append_conflict_mark(conn, taboo, new_mark)
     return bool(entry_id)

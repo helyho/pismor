@@ -581,6 +581,20 @@ def test_queue_derives_inferred_reason_for_legacy_rows(tmp_path):
     assert item["review_reason_code"] == "gate_inferred"
 
 
+def test_queue_derives_feedback_reason_for_legacy_rows(tmp_path):
+    app, client, db_path = _make_app(tmp_path)
+    with closing(get_conn(db_path)) as conn:
+        eid = _insert_entry(conn, topic="feedbackcase", confidence=0.9)
+        conn.execute(
+            "INSERT INTO sources (entry_id,user_source,user_id,origin_type,origin_ref,quote,kind)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (eid, "webchat", "u1", "message", "m1", "原话", "feedback"))
+        conn.commit()
+    item = client.get("/admin/api/review/queue").json()["items"][0]
+    assert item["review_reason_code"] == "gate_evidence_kind"
+    assert "feedback" in item["review_reason"]
+
+
 def test_detail_hides_reason_after_confirm(tmp_path):
     app, client, db_path = _make_app(tmp_path)
     with closing(get_conn(db_path)) as conn:

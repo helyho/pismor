@@ -10,7 +10,9 @@ from pismor.core import conflict_marks
 GATE_FORCE = "gate_force"
 GATE_INFERRED = "gate_inferred"
 GATE_LOW_CONFIDENCE = "gate_low_confidence"
+GATE_EVIDENCE_KIND = "gate_evidence_kind"
 GATE_ORPHAN = "gate_orphan"
+GATE_ORPHAN_SLUG = "gate_orphan_slug"
 SUPERSEDED = "superseded"
 CONFLICT = "conflict"
 MANUAL = "manual"
@@ -54,15 +56,20 @@ def build(code: str, **ctx) -> tuple[str, str]:
         return code, "自动抽取：强制人工复核（taboo 词表外候选，禁止自动建桶）"
     if code == GATE_INFERRED:
         confidence = float(ctx.get("confidence") or 0)
-        auto_min = float(ctx.get("auto_min") or 0.85)
+        cap = float(ctx.get("inferred_cap") or 0.8)
         return code, (
-            f"自动抽取：推断类证据，置信度 {confidence:.2f} 未达自动入档阈值 {auto_min:.2f}")
+            f"自动抽取：推断类证据不自动入库，置信度 {confidence:.2f}（上限 {cap:.2f}）")
     if code == GATE_LOW_CONFIDENCE:
         confidence = float(ctx.get("confidence") or 0)
         auto_min = float(ctx.get("auto_min") or 0.85)
         return code, f"自动抽取：置信度 {confidence:.2f} 未达自动入档阈值 {auto_min:.2f}"
+    if code == GATE_EVIDENCE_KIND:
+        return code, (f"自动抽取：证据类型 {ctx.get('kind')} 非 explicit，"
+                      "不自动入档，转人工复核")
     if code == GATE_ORPHAN:
         return code, "自动抽取：词表外主题待确认归类"
+    if code == GATE_ORPHAN_SLUG:
+        return code, "自动抽取：观察区主题键不是英文 slug，需人工归一后归档"
     if code == SUPERSEDED:
         return code, "同主题出现新证据，本条作为旧版本快照等待复核"
     if code == CONFLICT:
@@ -148,10 +155,13 @@ def derive_reason(
         "SELECT kind FROM sources WHERE user_source=? AND user_id=?"
         " AND entry_id=? ORDER BY seq DESC LIMIT 1",
         (user_source, user_id, entry_id)).fetchone()
+    kind = kind_row["kind"] if kind_row is not None else None
     confidence = float(_get(row, "confidence") or 0)
-    if kind_row is not None and kind_row["kind"] == "inferred":
-        return build(GATE_INFERRED, confidence=confidence, auto_min=auto_min,
+    if kind == "inferred":
+        return build(GATE_INFERRED, confidence=confidence,
                      inferred_cap=inferred_cap)
     if confidence < auto_min:
         return build(GATE_LOW_CONFIDENCE, confidence=confidence, auto_min=auto_min)
+    if kind and kind not in ("explicit", "inferred"):
+        return build(GATE_EVIDENCE_KIND, kind=kind)
     return build(UNKNOWN)

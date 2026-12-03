@@ -590,3 +590,20 @@ export interface TopicDetail {
 }
 
 export type TopicDetailMap = Record<string, Record<string, TopicDetail>>
+
+export interface MergeTask {
+  id: number
+  user_source: string
+  user_id: string
+  taboo_count: number
+  status: 'open' | 'done' | 'dismissed'
+  proposal_json: string | null
+  note: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface MergeTaskList {
+  items: MergeTask[]
+  total: number
+}

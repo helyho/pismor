@@ -5,6 +5,7 @@ import {
   ChatDotRound,
   Collection,
   Document,
+  Files,
   Odometer,
   Setting,
   Tools,
@@ -22,6 +23,7 @@ const navGroups = [
     items: [
       { path: '/', label: '概览', icon: Odometer, capability: 'system.read' },
       { path: '/review', label: '复核', icon: ChatDotRound, capability: 'review.read' },
+      { path: '/merge-tasks', label: '归并任务', icon: Files, capability: 'review.read' },
     ],
   },
   {
@@ -44,6 +46,7 @@ const navGroups = [
 const pageDescriptions: Record<string, string> = {
   '/': '运行状态、记忆规模与待处理事项',
   '/review': '集中处理待复核记忆，支持键盘连续操作',
+  '/merge-tasks': '处理 taboo 超载用户的归并任务，按主题分布定位积压',
   '/users': '按来源与用户 ID 查找记忆',
   '/entries': '跨用户检索、筛选与编辑记忆',
   '/system': '健康检查与日批记录',

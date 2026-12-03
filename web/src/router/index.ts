@@ -23,6 +23,12 @@ const router = createRouter({
           meta: { title: '复核', capability: 'review.read' },
         },
         {
+          path: 'merge-tasks',
+          name: 'merge-tasks',
+          component: () => import('@/views/MergeTasksView.vue'),
+          meta: { title: '归并任务', capability: 'review.read' },
+        },
+        {
           path: 'users',
           name: 'users',
           component: () => import('@/views/UsersView.vue'),

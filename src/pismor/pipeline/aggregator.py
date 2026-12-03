@@ -523,13 +523,24 @@ def _open_merge_tasks(conn, taxonomy, now, threshold: int) -> int:
         for t in (r["topics"] or "").split(","):
             if t and t not in allowed:
                 bucket["free"].add(t)
+    detail = conn.execute(
+        "SELECT user_source, user_id, topic, COUNT(*) AS n"
+        f" FROM entries WHERE {_ALIVE} AND dimension='taboo'"
+        " AND status IN ('active','degraded') AND variant IN ('normal','conflict')"
+        " GROUP BY user_source, user_id, topic").fetchall()
+    for r in detail:
+        bucket = per_user.setdefault(
+            (r["user_source"], r["user_id"]), {"count": 0, "free": set()})
+        bucket.setdefault("topic_counts", {})[r["topic"]] = r["n"]
     opened = 0
     for (us, uid), b in per_user.items():
         if b["count"] <= threshold:
             continue
         proposal = json.dumps(
             {"taboo_count": b["count"], "free_topics": sorted(b["free"]),
-             "allowed_topics": sorted(allowed)}, ensure_ascii=False)
+             "allowed_topics": sorted(allowed),
+             "topic_counts": dict(sorted(b.get("topic_counts", {}).items()))},
+            ensure_ascii=False)
         conn.execute(
             "INSERT OR IGNORE INTO merge_tasks"
             "(user_source, user_id, taboo_count, status, proposal_json,"

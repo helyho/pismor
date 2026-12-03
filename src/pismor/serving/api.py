@@ -216,6 +216,7 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
         body: str | None = None  # fix 判定的覆盖内容
         summary: str | None = None
         topic: str | None = None  # confirm 时归一目标 topic（必须在维度白名单内）
+        target_id: str | None = None  # confirm 时合并到指定条目（同用户同维度）
 
     @app.post("/review/{user_source}/{user_id}/{entry_id}/decision")
     def review_decision(user_source: str, user_id: str, entry_id: str,

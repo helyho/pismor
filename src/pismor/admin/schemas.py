@@ -161,14 +161,17 @@ class ReviewDecisionIn(BaseModel):
     body: str | None = None
     summary: str | None = None
     topic: str | None = None  # confirm 时归一目标 topic（必须在维度白名单内）
+    target_id: str | None = None  # confirm 时合并到指定条目（同用户同维度）
 
 
 class ReviewDecisionOut(BaseModel):
     noop: bool
     updated: int | None = None
     merged_into: str | None = None
+    merged_into_id: str | None = None
     rekeyed_to: str | None = None
     invalid_topic: bool | None = None
+    invalid_target: bool | None = None
     invalid: str | None = None
 
 

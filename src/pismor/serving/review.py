@@ -34,6 +34,7 @@ def apply_review_decision(
     summary: str | None = None,
     actor: str = "reviewer",
     topic: str | None = None,
+    target_id: str | None = None,
     taxonomy=None,
     vector: list[float] | None = None,
     vector_requested: bool = False,
@@ -103,6 +104,28 @@ def apply_review_decision(
             return {"noop": True}
         return {"noop": False, "updated": 1}
     else:
+        if target_id and target_id != entry_id:
+            target = conn.execute(
+                "SELECT * FROM entries WHERE user_source=? AND user_id=? AND id=?"
+                " AND variant<>'trace'"
+                " AND status IN ('pending_review','orphan_topic','active','degraded')",
+                (user_source, user_id, target_id)).fetchone()
+            if target is None:
+                return {"noop": True}
+            if target["dimension"] != row["dimension"]:
+                return {"noop": False, "invalid_target": True}
+            merged = writer.merge_entries(
+                conn, user_source, user_id,
+                src_id=row["id"], dst_id=target["id"], now=now)
+            if not merged["merged"]:
+                return {"noop": True}
+            conn.execute(
+                "INSERT INTO review_history (entry_id, user_source, user_id, decision,"
+                " actor, ts, note, entry_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (entry_id, user_source, user_id, "merge", actor, now,
+                 note or f"merged_into_id:{target['id']}", entry_version))
+            return {"noop": False, "updated": 1,
+                    "merged_into": target["topic"], "merged_into_id": target["id"]}
         # 观察区行 confirm 只确认保留（转正走条目编辑）；orphan 候选 confirm →
         # 观察区（spec §8.2 启用链入口），其余 → active。
         if row["status"] == "orphan_topic" or row["variant"] == writer.VARIANT_ORPHAN:
@@ -194,6 +217,31 @@ def apply_review_decision(
             if pending is not None:
                 result["_pending_alias"] = pending
             return result
+        multi_topic = False
+        if taxonomy is not None:
+            dim_obj = taxonomy.dimensions.get(row["dimension"])
+            multi_topic = bool(
+                dim_obj is not None and row["topic"] in (dim_obj.topics or [])
+                and dim_obj.is_multi(row["topic"]))
+        seq_override = None
+        if row["variant"] == writer.VARIANT_NORMAL and row["status"] == "pending_review":
+            others = conn.execute(
+                "SELECT * FROM entries WHERE user_source=? AND user_id=?"
+                " AND dimension=? AND topic=? AND variant='normal' AND id<>?"
+                " AND status IN ('active','degraded')",
+                (user_source, user_id, row["dimension"], row["topic"], row["id"])).fetchall()
+            if multi_topic:
+                # 多值主题：确认后与已有行并存；seq 冲突时顺延到下一个空位
+                used = {old["variant_seq"] for old in others}
+                seq_override = row["variant_seq"]
+                if seq_override == 0 or seq_override in used:
+                    seq_override = writer._next_normal_seq(
+                        conn, user_source, user_id, row["dimension"], row["topic"])
+            else:
+                # 单值主题：确认新值即替换旧值，旧规范行转 trace 留痕
+                for old in others:
+                    writer.archive_as_trace(conn, old, now)
+                seq_override = 0
         snapshot = row["variant"] == "snapshot"
         if snapshot:
             # 待复核快照 confirm：规范槽已被新证据占用 → 快照归档（不复活旧猜测）
@@ -235,6 +283,9 @@ def apply_review_decision(
         if snapshot:
             # 同一条 UPDATE 同时改 variant/seq/status，满足表级约束触发器
             sets += ["variant='normal'", "variant_seq=0"]
+        elif seq_override is not None:
+            sets += ["variant_seq=?"]
+            args.append(seq_override)
         cur = conn.execute(
             "UPDATE entries SET {} WHERE user_source=? AND user_id=? AND id=?"
             " AND updated_at=?".format(", ".join(sets)),

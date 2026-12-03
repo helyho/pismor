@@ -342,9 +342,25 @@ def test_multiple_pairs_same_second_all_reported(conn):
 # ---- priority 驱动运行时：taxonomy.priority_order() ----
 
 def _row(dimension, topic, body, conf=0.9, status="active"):
-    return {"id": f"{dimension}_{topic}", "dimension": dimension,
+    return {"id": f"{dimension}_{topic}", "dimension": dimension, "topic": topic,
             "body": body, "confidence": conf, "status": status,
             "updated_at": NOW, "reinforcements": 0}
+
+
+def test_per_topic_limit_keeps_other_topics():
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    rows = []
+    for i in range(10):
+        row = _row("taboo", "format", f"格式禁忌{i}", conf=0.99 - i * 0.01)
+        row["id"] = f"taboo_format_{i}"
+        rows.append(row)
+    rows.append(_row("taboo", "tone", "别太正式", conf=0.5))
+    pack = assembler_mod._build(rows, [], 2000, now, "u1", True, None,
+                                per_topic_limit=8)
+    texts = [e["text"] for e in pack["entries"]]
+    assert "别太正式" in texts
+    assert sum(1 for text in texts if text.startswith("格式禁忌")) == 8
 
 
 def test_priority_order_controls_render_and_budget():
@@ -453,7 +469,8 @@ def test_policy_from_settings_binds_all():
     settings = types.SimpleNamespace(
         assembler=types.SimpleNamespace(
             taboo_budget_share=0.5, related_top_k=8, half_life_days=14.0,
-            clarify_ttl_days=3, recall_conflicts=True, taboo_merge_threshold=30),
+            clarify_ttl_days=3, recall_conflicts=True, taboo_merge_threshold=30,
+            per_topic_limit=6),
         embedding=types.SimpleNamespace(min_similarity=0.7),
     )
     taxonomy = types.SimpleNamespace(priority_order=lambda: ["identity", "taboo"])
@@ -465,6 +482,7 @@ def test_policy_from_settings_binds_all():
     assert policy.half_life_days == 14.0 and policy.clarify_ttl_days == 3
     assert policy.min_similarity == 0.7 and policy.recall_conflicts is True
     assert policy.taboo_merge_threshold == 30
+    assert policy.per_topic_limit == 6
     assert policy.dimension_order == ["identity", "taboo"]
     assert policy.write_clarifications is False
     assert policy.include_memory is True

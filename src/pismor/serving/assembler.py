@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from pismor.core import conflict_marks
-from pismor.core.config import DEFAULT_TABOO_MERGE_THRESHOLD
+from pismor.core.config import DEFAULT_PER_TOPIC_LIMIT, DEFAULT_TABOO_MERGE_THRESHOLD
 from pismor.core.lifecycle import is_tombstoned, recallable_sql
 from pismor.pipeline.clarifier import QUESTION_TMPL as _CLARIFY_QUESTION
 from pismor.pipeline.clarifier import issue_many as _clarify_issues
@@ -62,6 +62,7 @@ class AssemblePolicy:
     dimension_order: list[str] | None = None
     recall_conflicts: bool = False
     taboo_merge_threshold: int = DEFAULT_TABOO_MERGE_THRESHOLD
+    per_topic_limit: int = DEFAULT_PER_TOPIC_LIMIT
 
     @classmethod
     def from_settings(cls, settings, *, taxonomy, budget: int = 2000,
@@ -84,6 +85,7 @@ class AssemblePolicy:
             dimension_order=list(taxonomy.priority_order()),
             recall_conflicts=a.recall_conflicts,
             taboo_merge_threshold=a.taboo_merge_threshold,
+            per_topic_limit=a.per_topic_limit,
         )
 
 
@@ -115,7 +117,8 @@ def assemble(conn, embedder, user_source, user_id, *, policy=None,
                       audit_sink, taboo_budget_share=p.taboo_budget_share,
                       half_life_days=p.half_life_days,
                       dimension_order=p.dimension_order,
-                      taboo_merge_threshold=p.taboo_merge_threshold)
+                      taboo_merge_threshold=p.taboo_merge_threshold,
+                      per_topic_limit=p.per_topic_limit)
         try:
             pack["clarification_needed"] = _clarifications(
                 conn, user_source, user_id, ttl_days=p.clarify_ttl_days,
@@ -255,7 +258,8 @@ def _score(row, now, half_life_days: float = 30.0) -> float:
 def _build(must, related, budget, now, user_ref, include_memory, audit_sink, *,
            taboo_budget_share: float = 0.6, half_life_days: float = 30.0,
            dimension_order=None,
-           taboo_merge_threshold: int = DEFAULT_TABOO_MERGE_THRESHOLD) -> dict:
+           taboo_merge_threshold: int = DEFAULT_TABOO_MERGE_THRESHOLD,
+           per_topic_limit: int = DEFAULT_PER_TOPIC_LIMIT) -> dict:
     order = {d: i for i, d in enumerate(dimension_order or _RENDER_ORDER)}
     seen: set[str] = set()
     merged = []
@@ -270,7 +274,11 @@ def _build(must, related, budget, now, user_ref, include_memory, audit_sink, *,
     merge_task = sum(1 for r in merged if r["dimension"] == "taboo") > taboo_merge_threshold
     taboo_cap = budget * taboo_budget_share if merge_task else None
     entries, used, taboo_used, rendered_rows = [], 0, 0, []
+    topic_counts: dict[tuple[str, str], int] = {}
     for r in merged:
+        topic_key = (r["dimension"], r["topic"])
+        if topic_counts.get(topic_key, 0) >= per_topic_limit:
+            continue  # 单主题配额：多值主题再多也不挤掉其它主题
         text = r["body"] if r["status"] != "degraded" else _DEGRADED_PREFIX + r["body"]
         cost = max(1, len(text) // 3)
         if merge_task and r["dimension"] == "taboo":
@@ -280,6 +288,7 @@ def _build(must, related, budget, now, user_ref, include_memory, audit_sink, *,
         elif used + cost > budget:  # 得分序遍历，超预算停止（不按位置）
             break
         used += cost
+        topic_counts[topic_key] = topic_counts.get(topic_key, 0) + 1
         entries.append({"id": r["id"], "text": text,
                         "confidence": r["confidence"], "status": r["status"]})
         rendered_rows.append((r["dimension"], text))

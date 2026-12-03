@@ -27,6 +27,7 @@ class DecisionRequest:
     body: str | None = None
     summary: str | None = None
     topic: str | None = None
+    target_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ def execute_decision(conn, request: DecisionRequest, runtime: ReviewRuntime) -> 
             body=request.body,
             summary=request.summary,
             topic=request.topic,
+            target_id=request.target_id,
             taxonomy=runtime.taxonomy,
             vector=vector,
             vector_requested=runtime.embedder is not None,

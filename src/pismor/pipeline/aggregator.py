@@ -110,7 +110,8 @@ def run_daily(conn, taxonomy, llm, auto_activate: bool, now: str, *,
         " AND status='orphan_topic' AND variant='orphan'").fetchone()["c"]
     drops = conn.execute(
         "SELECT dimension_raw, COUNT(*) c FROM extraction_drops"
-        " WHERE replayed_at IS NULL AND julianday(ts) >= julianday(?) - 30"
+        " WHERE replayed_at IS NULL AND reason='dimension_uncovered'"
+        " AND julianday(ts) >= julianday(?) - 30"
         " GROUP BY dimension_raw", (now,)).fetchall()
     stats["drops_by_dimension"] = {r["dimension_raw"] or "": r["c"] for r in drops}
     stats["drops_total"] = sum(stats["drops_by_dimension"].values())

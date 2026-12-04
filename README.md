@@ -122,6 +122,15 @@ export EMBEDDING_API_KEY=...   # 启用向量召回时才需要
 python scripts/serve.py --settings config/settings.yaml --host 127.0.0.1 --port 8300
 ```
 
+临时换模型不用改配置文件，启动时用 `--model` 覆盖 `llm.model`，用 `--embedding-model` 覆盖 `embedding.model`：
+
+```bash
+python scripts/serve.py --settings config/settings.yaml \
+  --model deepseek-chat --embedding-model text-embedding-3-small
+```
+
+两个参数只对本次进程生效，不写回 `config/settings.yaml`；重启时不带参数就回到配置文件里的模型。`embedding.dimensions` 不受覆盖影响，换的 embedding 模型必须输出相同维度，否则向量读写会维度不一致。
+
 后台运行：
 
 ```bash

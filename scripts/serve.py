@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -79,15 +80,38 @@ def daily_once(conn, settings, taxonomy, llm, now, backup_dir, *,
     return stats
 
 
+def apply_model_overrides(settings, *, llm_model=None, embedding_model=None):
+    """命令行模型覆盖：只改本次进程的运行时配置，不写回 settings.yaml。"""
+    if llm_model:
+        settings = replace(settings, llm=replace(settings.llm, model=llm_model))
+    if embedding_model:
+        settings = replace(
+            settings, embedding=replace(settings.embedding, model=embedding_model))
+    return settings
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--settings", type=Path, default=Path("config/settings.yaml"))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8300)
+    parser.add_argument(
+        "--model", default=None,
+        help="覆盖 settings.llm.model（仅本次进程，不写回配置文件）")
+    parser.add_argument(
+        "--embedding-model", default=None,
+        help="覆盖 settings.embedding.model（仅本次进程，不写回配置文件）")
     args = parser.parse_args(argv)
 
-    settings = load_settings(args.settings)
+    settings = apply_model_overrides(
+        load_settings(args.settings),
+        llm_model=args.model, embedding_model=args.embedding_model)
     tokenizer.set_tokenizer(settings.assembler.tokenizer)  # mem_fts 分词器同源
+    logging.basicConfig(level=logging.INFO)  # mem.* 模块 INFO 日志落 stderr（uvicorn 不配 root logger）
+    log = logging.getLogger("mem.serve")
+    log.info("llm endpoint=%s model=%s", settings.llm.endpoint, settings.llm.model)
+    log.info("embedding enabled=%s model=%s",
+             settings.embedding.enabled, settings.embedding.model)
     app = create_app(settings)
     with closing(get_conn(settings.db_path)) as conn:  # 独立短连接做启动检查
         result = conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -95,7 +119,6 @@ def main(argv=None) -> None:
         raise SystemExit(f"integrity_check failed: {result}")
 
     threading.Thread(target=_daily_loop, args=(app,), daemon=True).start()
-    logging.basicConfig(level=logging.INFO)  # mem.* 模块 INFO 日志落 stderr（uvicorn 不配 root logger）
     uvicorn.run(app, host=args.host, port=args.port)
 
 

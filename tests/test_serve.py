@@ -121,3 +121,26 @@ def test_daily_once_survives_snapshot_purge_failure(tmp_path, monkeypatch):
     job = conn.execute("SELECT ok FROM job_runs").fetchone()
     assert job["ok"] == 1
     conn.close()
+
+
+def test_apply_model_overrides_only_changes_models(tmp_path):
+    """命令行 --model/--embedding-model 只覆盖本次进程的模型字段。"""
+    serve = _load_serve()
+    settings = _settings(tmp_path, REPO / "config" / "taxonomy.yaml")
+    overridden = serve.apply_model_overrides(
+        settings, llm_model="m2", embedding_model="e2")
+    assert overridden.llm.model == "m2"
+    assert overridden.embedding.model == "e2"
+    assert overridden.llm.endpoint == settings.llm.endpoint
+    assert overridden.llm.api_key_env == settings.llm.api_key_env
+    assert overridden.embedding.dimensions == settings.embedding.dimensions
+    assert overridden.db_path == settings.db_path
+    assert settings.llm.model == "m"  # 原对象保持不变
+
+
+def test_apply_model_overrides_ignores_empty_values(tmp_path):
+    serve = _load_serve()
+    settings = _settings(tmp_path, REPO / "config" / "taxonomy.yaml")
+    unchanged = serve.apply_model_overrides(
+        settings, llm_model=None, embedding_model="")
+    assert unchanged is settings

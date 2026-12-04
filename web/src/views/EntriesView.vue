@@ -419,18 +419,20 @@ onBeforeUnmount(() => {
         <el-table-column label="更新时间" min-width="180">
           <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="" width="140">
+        <el-table-column label="" width="170">
           <template #default="{ row }">
-            <el-button link type="primary" @click.stop="filterSameTopic(row)">同主题</el-button>
-            <el-button link type="primary" @click.stop="openEntry(row)">查看</el-button>
-            <el-button
-              v-if="auth.can('memory.write')"
-              link
-              type="primary"
-              @click.stop="openEdit(row)"
-            >
-              编辑
-            </el-button>
+            <div class="row-actions">
+              <el-button link type="primary" @click.stop="filterSameTopic(row)">同主题</el-button>
+              <el-button link type="primary" @click.stop="openEntry(row)">查看</el-button>
+              <el-button
+                v-if="auth.can('memory.write')"
+                link
+                type="primary"
+                @click.stop="openEdit(row)"
+              >
+                编辑
+              </el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -493,6 +495,17 @@ onBeforeUnmount(() => {
 .cell-link {
   padding: 0;
   font-weight: 400;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  margin-left: 0;
 }
 
 .filter-link {

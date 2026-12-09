@@ -2,14 +2,25 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { ArrowDown, Refresh, Search } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import 'element-plus/es/components/message/style/css'
 
 import { api } from '@/api/client'
-import type { EntryConflictRow, EntryCreateResult, EntryFacets, EntryList, EntryListItem } from '@/api/types'
+import type {
+  EntryConflictRow,
+  EntryCreateResult,
+  EntryFacets,
+  EntryList,
+  EntryListItem,
+  TextEventPayload,
+} from '@/api/types'
 import { useAuthStore } from '@/auth'
 import EntryCreateDialog from '@/components/EntryCreateDialog.vue'
 import EntryDetailDrawer from '@/components/EntryDetailDrawer.vue'
 import EntryEditDialog from '@/components/EntryEditDialog.vue'
+import TextMaterialDialog from '@/components/TextMaterialDialog.vue'
+import { pollIngestResult, type EntryVersionMap } from '@/utils/ingest'
 import { formatDateTime } from '@/utils/format'
 
 const auth = useAuthStore()
@@ -207,6 +218,57 @@ function openCreate(): void {
   createVisible.value = true
 }
 
+const textVisible = ref(false)
+let ingestPollToken = 0
+
+function onCreateCommand(command: string): void {
+  if (command === 'text') {
+    textVisible.value = true
+    return
+  }
+  openCreate()
+}
+
+/** 文本素材受理后：切到该用户筛选，轮询最多 30 秒确认抽取产物。 */
+async function onTextAccepted(
+  payload: TextEventPayload,
+  baseline: EntryVersionMap | null,
+): Promise<void> {
+  source.value = payload.source
+  userId.value = payload.user_ref
+  qInput.value = ''
+  q.value = ''
+  dimension.value = ''
+  status.value = ''
+  topic.value = ''
+  page.value = 1
+  const token = ++ingestPollToken
+  await entriesQuery.refetch()
+  void facetsQuery.refetch()
+  if (!baseline) {
+    void queryClient.invalidateQueries({ queryKey: ['overview'] })
+    ElMessage.info('素材已提交，抽取在后台进行，稍后刷新查看')
+    return
+  }
+  const diff = await pollIngestResult({
+    userSource: payload.source,
+    userId: payload.user_ref,
+    baseline,
+    onTick: () => {
+      void entriesQuery.refetch()
+    },
+    isCancelled: () => token !== ingestPollToken,
+  })
+  if (token !== ingestPollToken) return
+  await entriesQuery.refetch()
+  void queryClient.invalidateQueries({ queryKey: ['overview'] })
+  if (diff) {
+    ElMessage.success(`抽取完成：新增 ${diff.added} 条，更新 ${diff.updated} 条`)
+  } else {
+    ElMessage.info('抽取仍在后台进行，稍后刷新查看')
+  }
+}
+
 onMounted(() => {
   const pick = (key: string) =>
     typeof route.query[key] === 'string' ? String(route.query[key]) : ''
@@ -256,6 +318,7 @@ function onCreateGotoEdit(
 }
 
 onBeforeUnmount(() => {
+  ingestPollToken += 1
   if (highlightTimer) clearTimeout(highlightTimer)
 })
 </script>
@@ -268,13 +331,22 @@ onBeforeUnmount(() => {
         <p class="page-subtitle">跨用户检索记忆，点击维度、主题或作用域可直接筛选。</p>
       </div>
       <div class="head-actions">
-        <el-button
+        <el-dropdown
           v-if="auth.can('memory.write')"
-          type="primary"
-          @click="openCreate"
+          trigger="click"
+          @command="onCreateCommand"
         >
-          新建记忆
-        </el-button>
+          <el-button type="primary">
+            新建记忆
+            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="manual">手工填写条目</el-dropdown-item>
+              <el-dropdown-item command="text">文本素材抽取</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button :icon="Refresh" :loading="entriesQuery.isLoading.value" @click="entriesQuery.refetch()">
           刷新
         </el-button>
@@ -470,6 +542,12 @@ onBeforeUnmount(() => {
       :initial="createInitial"
       @saved="onCreateSaved"
       @goto-edit="onCreateGotoEdit"
+    />
+
+    <TextMaterialDialog
+      v-model="textVisible"
+      :target="createTarget"
+      @accepted="onTextAccepted"
     />
   </div>
 </template>

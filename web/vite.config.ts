@@ -32,6 +32,11 @@ export default defineConfig({
         target: 'http://127.0.0.1:8300',
         changeOrigin: true,
       },
+      // 文本素材走公开事件接口，不在 /admin/api 前缀下
+      '/events': {
+        target: 'http://127.0.0.1:8300',
+        changeOrigin: true,
+      },
     },
   },
   build: {

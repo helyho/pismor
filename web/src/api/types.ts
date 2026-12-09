@@ -327,6 +327,27 @@ export interface EntryValidateResult {
   confidence?: number | null
 }
 
+/** 公开 /events 接口的 text 事件：整段素材按 document 模式直通抽取。 */
+export interface TextEventPayload {
+  source: string
+  user_ref: string
+  event_type: 'text'
+  content: string
+  ts: string
+  title?: string
+  origin_ref?: string
+}
+
+export interface TextEventAccepted {
+  event_id: string
+}
+
+export interface TextEventDeduplicated {
+  deduplicated: true
+}
+
+export type TextEventResult = TextEventAccepted | TextEventDeduplicated
+
 export type TopicMap = Record<string, string[]>
 
 /** 创建/校验失败时 ApiError.detail 的形状（400/409/422/503 各子集，字段均可选） */

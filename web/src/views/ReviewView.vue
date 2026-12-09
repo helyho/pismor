@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
-import { Check, Close, Delete, Edit, Refresh, Search } from '@element-plus/icons-vue'
+import { Check, Close, Delete, Edit, EditPen, Refresh, Search } from '@element-plus/icons-vue'
 
 import { api, ApiError } from '@/api/client'
 import type {
@@ -18,9 +18,14 @@ import type {
   ReviewQueue,
   ReviewQueueItem,
 } from '@/api/types'
+import { useAuthStore } from '@/auth'
 import EntryDetailDrawer from '@/components/EntryDetailDrawer.vue'
+import EntryEditDialog from '@/components/EntryEditDialog.vue'
 import { formatDateTime } from '@/utils/format'
 
+const auth = useAuthStore()
+// 编辑要先读条目详情（memory.read）再保存（memory.write），两个能力都要求
+const canEdit = computed(() => auth.can('memory.read') && auth.can('memory.write'))
 const queryClient = useQueryClient()
 const router = useRouter()
 const route = useRoute()
@@ -231,6 +236,38 @@ function openConflict(row: unknown): void {
     entry_id: conflict.id,
   }
   conflictDrawerVisible.value = true
+}
+
+// 编辑抽屉被详情抽屉和主详情卡片共用，target 指向当前要改的那一条
+const editVisible = ref(false)
+const editTarget = ref<{
+  user_source: string
+  user_id: string
+  entry_id: string
+} | null>(null)
+
+function openEditCurrent(): void {
+  const entry = detailData.value?.entry
+  if (!entry) return
+  editTarget.value = {
+    user_source: entry.user_source,
+    user_id: entry.user_id,
+    entry_id: entry.id,
+  }
+  editVisible.value = true
+}
+
+function editConflict(): void {
+  if (!conflictTarget.value) return
+  editTarget.value = conflictTarget.value
+  editVisible.value = true
+  conflictDrawerVisible.value = false
+}
+
+// 保存或删除后刷新队列与详情；条目被移出队列时，队列监听会自动选中下一条
+async function onEditSaved(): Promise<void> {
+  conflictDrawerVisible.value = false
+  await refresh()
 }
 
 function openUser(): void {
@@ -838,6 +875,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             >
               修正 <kbd>F</kbd>
             </el-button>
+            <el-button v-if="canEdit" :icon="EditPen" @click="openEditCurrent">
+              编辑
+            </el-button>
             <el-button
               v-if="detail && detail.entry.status === 'orphan_topic'"
               :icon="Close"
@@ -869,7 +909,18 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       </template>
     </el-dialog>
 
-    <EntryDetailDrawer v-model="conflictDrawerVisible" :target="conflictTarget" />
+    <EntryDetailDrawer
+      v-model="conflictDrawerVisible"
+      :target="conflictTarget"
+      :editable="canEdit"
+      @edit="editConflict"
+    />
+    <EntryEditDialog
+      v-model="editVisible"
+      :target="editTarget"
+      @saved="onEditSaved"
+      @deleted="onEditSaved"
+    />
   </div>
 </template>
 
@@ -1179,6 +1230,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   position: sticky;
   bottom: -20px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 22px -20px -20px;

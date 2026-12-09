@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
-import { Delete, Refresh } from '@element-plus/icons-vue'
+import { ArrowDown, Delete, Refresh } from '@element-plus/icons-vue'
 
 import { api, ApiError } from '@/api/client'
 import type {
   AssembleResult,
   EntryConflictRow,
   ReviewClarification,
+  TextEventPayload,
   UserDetail,
   UserEntry,
 } from '@/api/types'
@@ -19,6 +20,8 @@ import { useAuthStore } from '@/auth'
 import EntryCreateDialog from '@/components/EntryCreateDialog.vue'
 import EntryDetailDrawer from '@/components/EntryDetailDrawer.vue'
 import EntryEditDialog from '@/components/EntryEditDialog.vue'
+import TextMaterialDialog from '@/components/TextMaterialDialog.vue'
+import { pollIngestResult, type EntryVersionMap } from '@/utils/ingest'
 import { formatDateTime } from '@/utils/format'
 
 const route = useRoute()
@@ -217,6 +220,50 @@ const createVisible = ref(false)
 // 预填当前用户上下文，创建对话框内来源/用户 ID 锁定
 const createTarget = computed(() => ({ user_source: source.value, user_id: userId.value }))
 
+const textVisible = ref(false)
+let ingestPollToken = 0
+
+function onCreateCommand(command: string): void {
+  if (command === 'text') {
+    textVisible.value = true
+    return
+  }
+  createVisible.value = true
+}
+
+/** 文本素材受理后：轮询该用户详情，最多 30 秒确认抽取产物。 */
+async function onTextAccepted(
+  payload: TextEventPayload,
+  baseline: EntryVersionMap | null,
+): Promise<void> {
+  const token = ++ingestPollToken
+  await detailQuery.refetch()
+  if (!baseline) {
+    void queryClient.invalidateQueries({ queryKey: ['users'] })
+    void queryClient.invalidateQueries({ queryKey: ['overview'] })
+    ElMessage.info('素材已提交，抽取在后台进行，稍后刷新查看')
+    return
+  }
+  const diff = await pollIngestResult({
+    userSource: payload.source,
+    userId: payload.user_ref,
+    baseline,
+    onTick: () => {
+      void detailQuery.refetch()
+    },
+    isCancelled: () => token !== ingestPollToken,
+  })
+  if (token !== ingestPollToken) return
+  await detailQuery.refetch()
+  void queryClient.invalidateQueries({ queryKey: ['users'] })
+  void queryClient.invalidateQueries({ queryKey: ['overview'] })
+  if (diff) {
+    ElMessage.success(`抽取完成：新增 ${diff.added} 条，更新 ${diff.updated} 条`)
+  } else {
+    ElMessage.info('抽取仍在后台进行，稍后刷新查看')
+  }
+}
+
 // 409 同键冲突“去编辑这条”：复用现有编辑抽屉
 function onCreateGotoEdit(
   existing: EntryConflictRow,
@@ -355,6 +402,10 @@ async function purgeUser(): Promise<void> {
     purging.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  ingestPollToken += 1
+})
 </script>
 
 <template>
@@ -376,13 +427,22 @@ async function purgeUser(): Promise<void> {
         </div>
       </div>
       <div class="head-actions">
-        <el-button
+        <el-dropdown
           v-if="detail && !detail.tombstone && auth.can('memory.write')"
-          type="primary"
-          @click="createVisible = true"
+          trigger="click"
+          @command="onCreateCommand"
         >
-          新建记忆
-        </el-button>
+          <el-button type="primary">
+            新建记忆
+            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="manual">手工填写条目</el-dropdown-item>
+              <el-dropdown-item command="text">文本素材抽取</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button :icon="Refresh" :loading="detailQuery.isLoading.value" @click="detailQuery.refetch()">
           刷新
         </el-button>
@@ -696,6 +756,12 @@ async function purgeUser(): Promise<void> {
       :target="createTarget"
       @saved="onEditSaved"
       @goto-edit="onCreateGotoEdit"
+    />
+
+    <TextMaterialDialog
+      v-model="textVisible"
+      :target="createTarget"
+      @accepted="onTextAccepted"
     />
   </div>
 </template>

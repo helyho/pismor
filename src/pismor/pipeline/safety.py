@@ -71,11 +71,9 @@ def scan_instruction(*texts: str | None) -> bool:
 def sensitive_cap(taxonomy, dimension: str, topic: str) -> float | None:
     """sensitive topic → 置信上限 0.6；否则 None。"""
     dim = taxonomy.dimensions.get(dimension)
-    if not dim or not dim.topic_overrides:
+    if dim is None:
         return None
-    if dim.topic_overrides.get(topic, {}).get("sensitive"):
-        return 0.6
-    return None
+    return 0.6 if dim.is_sensitive(topic) else None
 
 
 def has_sensitive_detail(*texts: str | None) -> bool:

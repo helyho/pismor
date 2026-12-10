@@ -119,5 +119,7 @@ def test_shipped_taxonomy_keeps_semantics():
     assert tax.dimensions["context"].is_multi("constraint") is True
     assert tax.dimensions["identity"].is_sensitive("region") is True
     assert tax.dimensions["fact"].is_sensitive("health") is True
-    assert tax.dimensions["preference"].topic_aliases["newtopic"] == "style"
+    assert tax.dimensions["identity"].is_sensitive("occupation") is False
+    assert tax.dimensions["fact"].is_sensitive("family") is False
+    assert tax.dimensions["preference"].topic_aliases["措辞"] == "style"
     assert tax.dimensions["taboo"].topic_aliases["不要表格"] == "format"

@@ -24,7 +24,8 @@ router = APIRouter(prefix="/admin/api/merge-tasks", tags=["admin-merge-tasks"])
 @router.get("", response_model=MergeTaskListOut)
 def list_merge_tasks(
     request: Request,
-    status: Literal["open", "done", "dismissed"] | None = "open",
+    # "all" 表示不按状态筛选；缺省仍是 open，兼容既有调用方
+    status: Literal["open", "done", "dismissed", "all"] | None = "open",
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     _principal=Depends(require("review.read")),

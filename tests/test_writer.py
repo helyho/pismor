@@ -1040,3 +1040,31 @@ def test_clear_conflict_marks_clears_reason(conn):
         (normal_id,)).fetchone()
     assert got["conflict_with"] is None
     assert got["review_reason"] is None
+
+def test_update_with_pending_sibling_only_archives_target(conn):
+    """同键 active + pending 共存：UPDATE 只把目标行复制成 trace，不撞唯一键。"""
+    active = _seed_normal_seq(conn, 0, status="active")
+    pending = _seed_normal_seq(conn, 1, status="pending_review")
+    action = {"op": "UPDATE",
+              "candidate": full_cand("preference", "lang", body="更新值"),
+              "target": ("preference", "lang"), "target_id": active}
+    apply_actions(conn, "w", "u", [action], None, "text", "e1", NOW)
+    rows = {r["id"]: (r["variant"], r["status"]) for r in conn.execute(
+        "SELECT id, variant, status FROM entries").fetchall()}
+    assert rows[active] == ("normal", "active")
+    assert rows[pending] == ("normal", "pending_review")
+    assert conn.execute(
+        "SELECT COUNT(*) c FROM entries WHERE variant='trace'").fetchone()["c"] == 1
+
+
+def test_rekey_topic_renumbers_multiple_normal_rows(conn):
+    """同键多条 normal 迁到新主题：按目标 MAX+1 顺延，不撞唯一键。"""
+    first = _seed_normal_seq(conn, 0, status="pending_review", entry_id="p0")
+    second = _seed_normal_seq(conn, 1, status="pending_review", entry_id="p1")
+    conn.execute("UPDATE entries SET topic='style' WHERE id=?", (first,))
+    writer.rekey_topic(conn, "w", "u", "preference", "lang",
+                       "preference", "style", NOW, exclude_id=first)
+    rows = conn.execute(
+        "SELECT id, variant_seq FROM entries WHERE topic='style'"
+        " ORDER BY variant_seq").fetchall()
+    assert [(r["id"], r["variant_seq"]) for r in rows] == [(first, 0), (second, 1)]

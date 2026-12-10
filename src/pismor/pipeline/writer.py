@@ -269,10 +269,9 @@ def _update(conn, us, uid, c, target, now, origin_type, origin_ref, vectors,
         "SELECT user_source,user_id,dimension,topic,?,?,?,confidence,'archived',body,summary,"
         "created_at,?,last_reinforced_at,'superseded',?,topic_new,conflict_with,reinforcements,?,"
         "last_seen_at,NULL,NULL "
-        "FROM entries WHERE user_source=? AND user_id=? AND dimension=? AND topic=?"
-        " AND variant=?",
+        "FROM entries WHERE user_source=? AND user_id=? AND id=? AND variant=?",
         (trace_id, VARIANT_TRACE, trace_seq, now, old["id"], now,
-         us, uid, d, t, VARIANT_NORMAL))
+         us, uid, old["id"], VARIANT_NORMAL))
     # 轨迹行 body 与旧版本一致：复制旧向量（本地嵌入免费也不该重算，且避免
     # 归档行无向量导致取消归档后只能走 BM25）。旧行向量稍后由 _write_vectors 覆盖。
     if _has_embeddings_table(conn):
@@ -438,14 +437,14 @@ def _superseded_identity(conn, us, uid, d, t, now):
     return _next_variant_seq(conn, us, uid, d, t, VARIANT_TRACE)
 
 
-def archive_as_trace(conn, row, now):
+def archive_as_trace(conn, row, now, *, path="auto"):
     """整行原地转 trace 归档：让出 normal 唯一槽位，id/sources/引用一律保持不变。
 
     与 _update 的“复制到新 trace 行”不同：这里原行不再承载规范值，所以直接改
     variant 即可——同键后续 ADD 能重新占用 normal，证据链与 conflict_with 引用
     也不会悬空。轨迹行只表达“被替代”，归档前的降级原因另记 review_history。
     """
-    _check_transition(row["status"], "archived")
+    check_transition(path, row["status"], "archived")
     if row["degraded_reason"] and row["degraded_reason"] != "superseded":
         conn.execute(
             "INSERT INTO review_history (entry_id,user_source,user_id,decision,actor,"
@@ -768,8 +767,8 @@ def rekey_topic(conn, us, uid, src_dim, src_topic, dst_dim, dst_topic, now,
         (us, uid, src_dim, src_topic, exclude_id or "", VARIANT_TRACE)).fetchall()
     for row in rows:
         if row["variant"] == VARIANT_NORMAL:
-            # normal 的唯一槽位序号恒为 0；目标键已有 normal 时由上层预检拦下
-            seq = 0
+            # 目标键可能已有多条 normal：按当前最大序号顺延，避免逐行搬迁撞唯一键
+            seq = _next_normal_seq(conn, us, uid, dst_dim, dst_topic)
         else:
             seq = _next_variant_seq(conn, us, uid, dst_dim, dst_topic, row["variant"])
         conn.execute(

@@ -45,10 +45,18 @@ class Dimension:
         return bool(self.multi)
 
     def is_sensitive(self, topic: str) -> bool:
+        """主题是否触发敏感上限（置信压顶、禁精确细节、禁自动启用）。
+
+        主题显式值优先；维度默认的 "partial" 表示部分敏感，不触发上限，
+        与既有抽取口径保持一致。
+        """
         td = self.topic_def(topic)
         if td is not None and td.sensitive is not None:
             return bool(td.sensitive)
-        return bool(self.sensitive)
+        default = self.sensitive
+        if isinstance(default, str) and default.lower() == "partial":
+            return False
+        return bool(default)
 
     def enabled_topics(self) -> list[str]:
         disabled = set(self.disabled_topics or [])

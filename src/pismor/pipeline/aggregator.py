@@ -330,8 +330,7 @@ def _apply_orphan_decision(conn, taxonomy, auto_activate, now, stats, appends, p
 
 
 def _topic_is_sensitive(dim, topic):
-    overrides = dim.topic_overrides or {}
-    return bool(overrides.get(topic, {}).get("sensitive"))
+    return dim.is_sensitive(topic)
 
 
 def _rekey(conn, rows, dim, topic, now):

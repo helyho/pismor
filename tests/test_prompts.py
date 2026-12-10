@@ -64,8 +64,9 @@ def test_dimension_block_injects_guidance(taxonomy):
 
 
 def test_dimension_block_truncates_long_guidance():
-    dim = SimpleNamespace(key="x", name="X", topics=["a"],
-                          guidance="长" * 500)
+    from pismor.core.taxonomy import Dimension
+    dim = Dimension(key="x", name="X", priority=0, topics=["a"],
+                    guidance="长" * 500)
     fake = SimpleNamespace(dimensions={"x": dim})
     block = extractor._dimension_block(fake)
     seg = block.split("判定要点：", 1)[1]

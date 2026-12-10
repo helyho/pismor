@@ -34,7 +34,9 @@ const visible = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 
-const locked = computed(() => Boolean(props.target?.user_source || props.target?.user_id))
+// 两个字段各自锁定：调用方可能只预填并锁定其中一个
+const sourceLocked = computed(() => Boolean(props.target?.user_source))
+const userIdLocked = computed(() => Boolean(props.target?.user_id))
 
 /** 带本地时区偏移的 ISO 串：text 事件的 ts 必须带时区。 */
 function localIsoNow(): string {
@@ -210,7 +212,7 @@ async function submit(): Promise<void> {
                 allow-create
                 default-first-option
                 clearable
-                :disabled="locked"
+                :disabled="sourceLocked"
                 placeholder="如 webchat，可直接输入新来源"
                 style="width: 100%"
               >
@@ -225,7 +227,7 @@ async function submit(): Promise<void> {
             <el-form-item label="用户 ID">
               <el-input
                 v-model="form.userId"
-                :disabled="locked"
+                :disabled="userIdLocked"
                 maxlength="128"
                 class="mono"
                 placeholder="用户标识"

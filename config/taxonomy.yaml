@@ -87,7 +87,7 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
         aliases: [工具链, 编辑器]
         multi: true
       lang:
-        aliases: [编程语言, comments_ui_copy]
+        aliases: [编程语言]
       framework:
         aliases: [框架]
         multi: true

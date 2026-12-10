@@ -350,6 +350,9 @@ def test_merge_tasks_list_and_resolve(tmp_path):
                       json={"status": "done", "note": "已归并"})
     assert res.status_code == 200 and res.json()["status"] == "done"
     assert client.get("/admin/api/merge-tasks").json()["total"] == 0
+    # 「全部」不按状态筛选：已消解任务也应列出
+    assert client.get(
+        "/admin/api/merge-tasks", params={"status": "all"}).json()["total"] == 1
     # 已消解任务重复操作 → 404
     res = client.post(f"/admin/api/merge-tasks/{tid}/resolve", json={"status": "done"})
     assert res.status_code == 404

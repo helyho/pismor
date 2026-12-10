@@ -113,8 +113,7 @@ def _dimension_block(taxonomy) -> str:
         guidance = re.sub(r"\s+", " ", (d.guidance or "")).strip()
         if len(guidance) > 200:
             guidance = guidance[:200] + "…"
-        sensitive = sorted(t for t, o in (getattr(d, "topic_overrides", None) or {}).items()
-                           if o and o.get("sensitive"))
+        sensitive = sorted(t for t in d.enabled_topics() if d.is_sensitive(t))
         enabled = _enabled_topics(d)
         lines.append(f"- {d.key}({d.name}): topics={', '.join(enabled) or '（无）'}"
                      + (f"；sensitive topics: {', '.join(sensitive)}（禁精确细节，仅概括）"

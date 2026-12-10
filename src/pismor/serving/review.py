@@ -225,10 +225,10 @@ def apply_review_decision(
                 and dim_obj.is_multi(row["topic"]))
         seq_override = None
         if row["variant"] == writer.VARIANT_NORMAL and row["status"] == "pending_review":
+            # 同键 normal 全部纳入：multi 用来避开已占序号，单值要把它们一起收敛
             others = conn.execute(
                 "SELECT * FROM entries WHERE user_source=? AND user_id=?"
-                " AND dimension=? AND topic=? AND variant='normal' AND id<>?"
-                " AND status IN ('active','degraded')",
+                " AND dimension=? AND topic=? AND variant='normal' AND id<>?",
                 (user_source, user_id, row["dimension"], row["topic"], row["id"])).fetchall()
             if multi_topic:
                 # 多值主题：确认后与已有行并存；seq 冲突时顺延到下一个空位
@@ -238,9 +238,9 @@ def apply_review_decision(
                     seq_override = writer._next_normal_seq(
                         conn, user_source, user_id, row["dimension"], row["topic"])
             else:
-                # 单值主题：确认新值即替换旧值，旧规范行转 trace 留痕
+                # 单值主题：确认新值即替换旧值，其余 normal（含待复核候选）转 trace 留痕
                 for old in others:
-                    writer.archive_as_trace(conn, old, now)
+                    writer.archive_as_trace(conn, old, now, path="manual")
                 seq_override = 0
         snapshot = row["variant"] == "snapshot"
         if snapshot:

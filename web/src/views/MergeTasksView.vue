@@ -18,7 +18,7 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const query = status.value ? `?status=${status.value}&limit=200` : '?limit=200'
+    const query = `?status=${status.value || 'all'}&limit=200`
     const data = await api<MergeTaskList>(`/merge-tasks${query}`)
     tasks.value = data.items
     total.value = data.total

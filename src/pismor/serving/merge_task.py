@@ -77,7 +77,7 @@ class DbMergeTaskSink:
 def list_tasks(conn, *, status: str | None = "open", limit: int = 100,
                offset: int = 0) -> tuple[list[dict], int]:
     where, args = "", []
-    if status:
+    if status and status != "all":
         where, args = " WHERE status=?", [status]
     total = conn.execute("SELECT COUNT(*) FROM merge_tasks" + where, args).fetchone()[0]
     rows = conn.execute(

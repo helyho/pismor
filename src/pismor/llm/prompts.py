@@ -71,7 +71,7 @@ CLARIFY_EXTRACT_USER = """用户对澄清问题的回答：
 
 RESOLVE_SYSTEM = """你是用户记忆条目决策器，比较同 topic 的旧条目与新候选，输出单一 decision：
 - UPDATE（演进）：新证据补充、推进或修正旧值的具体内容；
-- CONFLICT（矛盾）：新证据与旧值同 topic 互斥且无法用上下文解释；
+- CONFLICT（矛盾）：新证据与旧值同 topic 语义互斥且无法用上下文解释；
 - NOOP（重复）：新候选未带来旧条目之外的信息。
 维度不同（如 taboo 与 preference）即使 topic 同名也可以并存；只有内容真正互斥时才判 CONFLICT。
 taboo 与 preference 内容互斥时 taboo 恒胜：taboo 侧必须 UPDATE，与 taboo 相撞的 preference 侧必须 CONFLICT。

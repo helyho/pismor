@@ -100,12 +100,13 @@ t18_clarify() {
   e2=$(next_event_id t18b)
   e3=$(next_event_id t18c)
 
-  # 1) 两条同 key 互斥偏好（preference/verbosity）：简短 vs 详细 → 双存 degraded
-  http POST /events "$(bb_event "$uid" "$e1" "以后回答我都简短一点")"
+  # 1) 两条同 key 互斥偏好（preference/depth，单值主题）：深 vs 浅 → 双存 degraded
+  #    注意：verbosity 等主题已是 multi:true（同主题允许多条并存），不会再触发澄清
+  http POST /events "$(bb_event "$uid" "$e1" "以后讲技术问题，解释深度要深一些，最好讲到原理")"
   expect_status 202 || return 1
   wait_db "SELECT 1 FROM sources WHERE user_source='bb' AND user_id='$uid' AND origin_ref='blackbox:$e1'" 120 \
     || { case_fail "第一条未完成"; }
-  http POST /events "$(bb_event "$uid" "$e2" "以后回答我都详细一点")"
+  http POST /events "$(bb_event "$uid" "$e2" "以后讲技术问题，解释深度要浅一些，知道是什么就行")"
   expect_status 202 || return 1
   wait_db "SELECT 1 FROM sources WHERE user_source='bb' AND user_id='$uid' AND origin_ref='blackbox:$e2'" 120 \
     || { case_fail "第二条未完成"; }
@@ -120,7 +121,7 @@ t18_clarify() {
   expect_json_true '.clarification_needed | length > 0' || return 1
 
   # 4) 用户以 conversation 回答（澄清只消费 dialogue 事件）
-  http POST /events "$(bb_conv_event "$uid" "$e3" '[{"role":"user","text":"以后都按详细来"},{"role":"assistant","text":"好的，以后回答尽量详细。"}]')"
+  http POST /events "$(bb_conv_event "$uid" "$e3" '[{"role":"user","text":"以后都按深的来"},{"role":"assistant","text":"好的，以后解释技术问题会讲得更深。"}]')"
   expect_status 202 || return 1
 
   # 5) 等 pending 被消费
@@ -133,9 +134,9 @@ t18_clarify() {
   [[ "$n" == "0" ]] || { case_fail "回答后 pending 未消费（120s）"; }
 
   # 6) 收敛：规范行生效、conflict 变体归档、互标清除、装配不再提问
-  expect_db "SELECT status FROM entries WHERE user_source='bb' AND user_id='$uid' AND topic='verbosity' AND variant='normal'" "active" || return 1
-  expect_db "SELECT status FROM entries WHERE user_source='bb' AND user_id='$uid' AND topic='verbosity' AND variant='conflict'" "archived" || return 1
-  expect_db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='$uid' AND topic='verbosity' AND variant IN ('normal','conflict') AND conflict_with IS NOT NULL" "0" || return 1
+  expect_db "SELECT status FROM entries WHERE user_source='bb' AND user_id='$uid' AND topic='depth' AND variant='normal'" "active" || return 1
+  expect_db "SELECT status FROM entries WHERE user_source='bb' AND user_id='$uid' AND topic='depth' AND variant='conflict'" "archived" || return 1
+  expect_db "SELECT count(*) FROM entries WHERE user_source='bb' AND user_id='$uid' AND topic='depth' AND variant IN ('normal','conflict') AND conflict_with IS NOT NULL" "0" || return 1
   http GET "/memory/bb/$uid"
   expect_status 200 || return 1
   expect_json '.clarification_needed | length' '0' || return 1

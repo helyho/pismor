@@ -29,14 +29,27 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
       topic_area=话题领域(别聊某话题)。
     topics:                                                  # 主题白名单；每个主题只在此处配置属性
       format:                                                # format=输出形式；emoji 与 Excel 公式可同时成立
-        aliases: [输出格式, 格式, 不要表格]
+        aliases:
+          - 输出格式
+          - 格式
+          - 不要表格
       tone:
-        aliases: [语气, 别客套, 别太正式, 别啰嗦]
+        aliases:
+          - 语气
+          - 别客套
+          - 别太正式
+          - 别啰嗦
       action:
-        aliases: [不要解释, 不要废话, 别解释, 别总结]
+        aliases:
+          - 不要解释
+          - 不要废话
+          - 别解释
+          - 别总结
       topic_area: {}
       tool:
-        aliases: [工具, 编程语言]
+        aliases:
+          - 工具
+          - 编程语言
 
   - key: identity
     name: 身份
@@ -49,17 +62,32 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
       occupation=职业/职位; org=组织/公司; region=所在地(仅城市级)。
     topics:
       name:
-        aliases: [名字, 称呼, 昵称]
+        aliases:
+          - 名字
+          - 称呼
+          - 昵称
       language:
-        aliases: [母语, 自然语言, 回复语言]
+        aliases:
+          - 母语
+          - 自然语言
+          - 回复语言
       timezone:
-        aliases: [时区]
+        aliases:
+          - 时区
       occupation:
-        aliases: [职业, 职位]
+        aliases:
+          - 职业
+          - 职位
       org:
-        aliases: [公司, 单位, 组织]
+        aliases:
+          - 公司
+          - 单位
+          - 组织
       region:
-        aliases: [城市, 所在地, 居住地]
+        aliases:
+          - 城市
+          - 所在地
+          - 居住地
         sensitive: true           # 覆盖维度默认值 partial
         note: 精确位置需脱敏到城市级
 
@@ -75,24 +103,44 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
       code_style=代码风格(命名/缩进/类型标注)。
     topics:
       verbosity:
-        aliases: [详细程度, 篇幅, 详略]
+        aliases:
+          - 详细程度
+          - 篇幅
+          - 详略
+        multi: true
       style:
-        aliases: [语气, 措辞, newtopic]
+        aliases:
+          - 语气
+          - 措辞
+          - newtopic
+        multi: true
       format:
-        aliases: [格式, 输出格式]
+        aliases:
+          - 格式
+          - 输出格式
         multi: true
       depth:
-        aliases: [解释深度, 深度]
+        aliases:
+          - 解释深度
+          - 深度
       tool:
-        aliases: [工具链, 编辑器]
+        aliases:
+          - 工具链
+          - 编辑器
         multi: true
       lang:
-        aliases: [编程语言]
+        aliases:
+          - 编程语言
+        multi: true
       framework:
-        aliases: [框架]
+        aliases:
+          - 框架
         multi: true
       code_style:
-        aliases: [代码风格, 缩进, 命名风格]
+        aliases:
+          - 代码风格
+          - 缩进
+          - 命名风格
         multi: true
 
   - key: fact
@@ -106,20 +154,34 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
       education=学历/就读; skill=掌握的技术/能力。长期事实归 fact, 当前任务归 context。
     topics:
       family:
-        aliases: [家人, 家庭, 亲属]
+        aliases:
+          - 家人
+          - 家庭
+          - 亲属
       possession:
-        aliases: [物品, 资产, 宠物]
+        aliases:
+          - 物品
+          - 资产
+          - 宠物
       event:
-        aliases: [经历]
+        aliases:
+          - 经历
       health:
-        aliases: [健康, 身体状况]
+        aliases:
+          - 健康
+          - 身体状况
         sensitive: true
         note: 医疗细节拒绝入库, 仅存"有相关情况需注意"级别的概括
       education:
-        aliases: [学历, 学校, 专业]
+        aliases:
+          - 学历
+          - 学校
+          - 专业
         multi: false              # 读到硕士就覆盖本科
       skill:
-        aliases: [技能, 擅长]
+        aliases:
+          - 技能
+          - 擅长
 
   - key: context
     name: 情境
@@ -132,12 +194,18 @@ dimensions:  # 维度定义；key 与 priority 必须唯一
       仅本次有效归此, 长期倾向归 preference。
     topics:
       current_task:
-        aliases: [当前任务, 本次任务]
+        aliases:
+          - 当前任务
+          - 本次任务
       constraint:
-        aliases: [约束, 规范]
+        aliases:
+          - 约束
+          - 规范
         multi: true               # 多条规范可以同时生效
       one_off_request:
-        aliases: [一次性要求, 本次要求]
+        aliases:
+          - 一次性要求
+          - 本次要求
         multi: true
 
 invariants:  # 文档性不变量；当前版本不参与运行逻辑

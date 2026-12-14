@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { api, ApiError } from '@/api/client'
@@ -35,6 +35,46 @@ const error = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const backups = ref<ConfigBackup[]>([])
+// 保存成功或首次加载时记录基线，用于判断是否有未保存修改
+const settingsBaseline = ref('')
+const taxonomyBaseline = ref('')
+
+function snapshot(data: unknown, yaml: string): string {
+  return JSON.stringify({ data, yaml })
+}
+
+const dirty = computed(() => {
+  const settingsChanged =
+    settingsDoc.value !== null &&
+    snapshot(settingsDraft.value, settingsYaml.value) !== settingsBaseline.value
+  const taxonomyChanged =
+    taxonomyDoc.value !== null &&
+    snapshot(taxonomyDraft.value, taxonomyYaml.value) !== taxonomyBaseline.value
+  return settingsChanged || taxonomyChanged
+})
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+onMounted(() => window.addEventListener('beforeunload', beforeUnload))
+onUnmounted(() => window.removeEventListener('beforeunload', beforeUnload))
+
+onBeforeRouteLeave(async () => {
+  if (!dirty.value) return true
+  try {
+    await ElMessageBox.confirm('配置有未保存的修改，离开会丢失这些编辑。', '未保存的修改', {
+      type: 'warning',
+      confirmButtonText: '仍然离开',
+      cancelButtonText: '继续编辑',
+    })
+    return true
+  } catch {
+    return false
+  }
+})
 
 const sections = ['llm', 'embedding', 'gate', 'pipeline', 'aggregator', 'assembler', 'intake', 'backup', 'serve']
 const sectionLabels: Record<string, string> = {
@@ -120,6 +160,7 @@ async function loadSettings(): Promise<void> {
     settingsDoc.value = doc
     settingsDraft.value = clone(doc.data) as AnyRecord
     settingsYaml.value = doc.yaml
+    settingsBaseline.value = snapshot(settingsDraft.value, settingsYaml.value)
   } catch (e) {
     error.value = errorText(e)
   }
@@ -131,6 +172,7 @@ async function loadTaxonomy(): Promise<void> {
     taxonomyDoc.value = doc
     taxonomyDraft.value = clone(doc.data) as AnyRecord
     taxonomyYaml.value = doc.yaml
+    taxonomyBaseline.value = snapshot(taxonomyDraft.value, taxonomyYaml.value)
   } catch (e) {
     error.value = errorText(e)
   }
@@ -444,7 +486,10 @@ onMounted(loadDrops)
   <div class="config-view">
     <div class="config-head">
       <div>
-        <h2>配置中心</h2>
+        <h2>
+          配置中心
+          <el-tag v-if="dirty" size="small" type="warning" effect="plain">未保存修改</el-tag>
+        </h2>
         <p class="muted">维度保存后立即生效；运行配置中连接类字段保存后提示重启。</p>
       </div>
       <el-button :loading="loading" @click="refreshAll">刷新</el-button>

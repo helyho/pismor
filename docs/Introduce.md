@@ -136,6 +136,7 @@ text 事件（显式提交的素材，跳过触发分级直通抽取；`content`
 | `query` | 无 | 当前对话话题文本，驱动相关集召回（向量优先，失败回退 BM25 词面检索） |
 | `dimensions` | 全部 | 逗号分隔维度白名单（只作用于相关集；必带集 taboo+identity 恒在） |
 | `include_memory` | true | false 时 entries 为空，其余照常（A/B 对照用） |
+| `rendered_only` | false | true 时只返回 `rendered` 字段，其余字段不传；澄清写入等副作用照常 |
 
 返回 `{entries, budget_used, clarification_needed, merge_task, rendered}`；该用户在 `tombstones` 中则返回空包。
 

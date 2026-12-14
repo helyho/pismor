@@ -172,7 +172,7 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
     @app.get("/memory/{source}/{native_id}")
     def get_memory(source: str, native_id: str, budget: int = 2000,
                     dimensions: str | None = None, include_memory: bool = True,
-                    query: str | None = None):
+                    query: str | None = None, rendered_only: bool = False):
         dims = ([d.strip() for d in dimensions.split(",") if d.strip()]
                 if dimensions else None)
         s = settings_store.current()
@@ -181,9 +181,12 @@ def create_app(settings: Settings, llm=None, embedder=None) -> FastAPI:
             policy = assembler.AssemblePolicy.from_settings(
                 s, taxonomy=taxonomy_store.current(), budget=budget,
                 dimensions=dims, include_memory=include_memory, query=query)
-            return assembler.assemble(
+            pack = assembler.assemble(
                 conn, embedder, source, native_id, policy=policy,
                 audit_sink=DbMergeTaskSink(s.db_path, source, native_id))
+        if rendered_only:  # 只要注入文本：其余字段不传，澄清写入等副作用照常
+            return {"rendered": pack["rendered"]}
+        return pack
 
     @app.get("/review/queue")
     def review_queue():

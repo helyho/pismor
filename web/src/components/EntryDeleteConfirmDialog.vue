@@ -3,6 +3,7 @@ import { computed } from 'vue'
 
 import type { EntryDeletePreview } from '@/api/types'
 import { formatDateTime } from '@/utils/format'
+import { VARIANT_LABELS } from '@/utils/labels'
 
 const props = defineProps<{
   modelValue: boolean
@@ -97,7 +98,7 @@ function excerpt(text: string): string {
           {{ statusLabel(preview.target.status) }}
         </el-descriptions-item>
         <el-descriptions-item label="形态">
-          {{ preview.target.variant }} #{{ preview.target.variant_seq }}
+          {{ VARIANT_LABELS[preview.target.variant] ?? preview.target.variant }} #{{ preview.target.variant_seq }}
         </el-descriptions-item>
         <el-descriptions-item label="更新时间" :span="2">
           {{ formatDateTime(preview.target.updated_at) }}
@@ -114,7 +115,7 @@ function excerpt(text: string): string {
         <el-table :data="cascaded" size="small" border max-height="240">
           <el-table-column label="形态" width="110">
             <template #default="{ row }">
-              {{ row.variant }} #{{ row.variant_seq }}
+              {{ VARIANT_LABELS[row.variant] ?? row.variant }} #{{ row.variant_seq }}
             </template>
           </el-table-column>
           <el-table-column label="状态" width="90">

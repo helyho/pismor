@@ -23,6 +23,7 @@ import EntryEditDialog from '@/components/EntryEditDialog.vue'
 import TextMaterialDialog from '@/components/TextMaterialDialog.vue'
 import { pollIngestResult, type EntryVersionMap } from '@/utils/ingest'
 import { formatDateTime } from '@/utils/format'
+import { VARIANT_LABELS } from '@/utils/labels'
 
 const route = useRoute()
 const router = useRouter()
@@ -500,25 +501,25 @@ onBeforeUnmount(() => {
       />
 
       <el-row :gutter="16" class="stat-grid">
-        <el-col :xs="12" :sm="6">
+        <el-col :xs="12" :md="12" :lg="6">
           <el-card shadow="never" class="stat-card">
             <div class="stat-label">记忆</div>
             <div class="stat-value">{{ detail.entries_count }}</div>
           </el-card>
         </el-col>
-        <el-col :xs="12" :sm="6">
+        <el-col :xs="12" :md="12" :lg="6">
           <el-card shadow="never" class="stat-card">
             <div class="stat-label">待复核</div>
             <div class="stat-value">{{ detail.pending_review }}</div>
           </el-card>
         </el-col>
-        <el-col :xs="12" :sm="6">
+        <el-col :xs="12" :md="12" :lg="6">
           <el-card shadow="never" class="stat-card">
             <div class="stat-label">冲突</div>
             <div class="stat-value">{{ detail.conflicts }}</div>
           </el-card>
         </el-col>
-        <el-col :xs="12" :sm="6">
+        <el-col :xs="12" :md="12" :lg="6">
           <el-card shadow="never" class="stat-card">
             <div class="stat-label">最近更新</div>
             <div class="stat-time">{{ formatDateTime(detail.updated_at) }}</div>
@@ -538,7 +539,7 @@ onBeforeUnmount(() => {
               <el-table :data="entries" size="small" border>
                 <el-table-column prop="topic" label="主题" min-width="120" />
                 <el-table-column label="形态" width="110">
-                  <template #default="{ row }">{{ row.variant }} #{{ row.variant_seq }}</template>
+                  <template #default="{ row }">{{ VARIANT_LABELS[row.variant] ?? row.variant }} #{{ row.variant_seq }}</template>
                 </el-table-column>
                 <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
                 <el-table-column label="状态" width="90">

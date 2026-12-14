@@ -77,6 +77,7 @@ select {
 }
 
 .admin-aside {
+  --el-aside-width: 232px;
   background: rgba(255, 255, 255, 0.92);
   border-right: 1px solid var(--app-border);
   backdrop-filter: blur(14px);
@@ -175,6 +176,7 @@ select {
   gap: 8px;
   color: var(--app-muted);
   font-size: 13px;
+  white-space: nowrap;
 }
 
 .header-breadcrumb strong {
@@ -215,7 +217,7 @@ select {
 }
 
 .admin-main {
-  padding: 26px 30px 48px;
+  padding: 26px 28px 48px;
   background: transparent;
 }
 
@@ -367,6 +369,7 @@ select {
 
 .entry-filter-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -379,6 +382,11 @@ select {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.entry-filter-actions .muted {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .el-table {
@@ -585,6 +593,17 @@ select {
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
   background-clip: padding-box;
+}
+
+@media (max-width: 1279px) {
+  /* 1024 是最低设计宽度：收窄侧栏与留白，把宽度让给内容 */
+  .admin-aside {
+    --el-aside-width: 208px;
+  }
+
+  .admin-main {
+    padding: 22px 24px 40px;
+  }
 }
 
 @media (max-width: 900px) {

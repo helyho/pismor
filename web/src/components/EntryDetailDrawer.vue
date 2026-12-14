@@ -7,6 +7,7 @@ import { ElMessage } from 'element-plus'
 import { api, ApiError, rebuildEntryVector } from '@/api/client'
 import type { ReviewDetail } from '@/api/types'
 import { formatDateTime } from '@/utils/format'
+import { VARIANT_LABELS } from '@/utils/labels'
 
 const router = useRouter()
 
@@ -188,7 +189,7 @@ function goUser(): void {
         </div>
         <div class="meta-item">
           <span class="meta-label">形态</span>
-          <span class="meta-value">{{ detail.entry.variant }}</span>
+          <span class="meta-value">{{ VARIANT_LABELS[detail.entry.variant] ?? detail.entry.variant }}</span>
         </div>
         <div class="meta-item">
           <span class="meta-label">形态序号</span>

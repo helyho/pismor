@@ -22,6 +22,7 @@ import EntryEditDialog from '@/components/EntryEditDialog.vue'
 import TextMaterialDialog from '@/components/TextMaterialDialog.vue'
 import { pollIngestResult, type EntryVersionMap } from '@/utils/ingest'
 import { formatDateTime } from '@/utils/format'
+import { VARIANT_LABELS } from '@/utils/labels'
 
 const auth = useAuthStore()
 const queryClient = useQueryClient()
@@ -85,13 +86,7 @@ const statusLabels: Record<string, string> = {
   archived: '归档',
 }
 
-const variantLabels: Record<string, string> = {
-  normal: '规范',
-  orphan: '观察区形态',
-  conflict: '冲突',
-  trace: '轨迹',
-  snapshot: '快照',
-}
+const variantLabels: Record<string, string> = VARIANT_LABELS
 
 const statusClasses: Record<string, string> = {
   pending_review: 'is-pending',
@@ -448,11 +443,16 @@ onBeforeUnmount(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="用户 ID" min-width="160" show-overflow-tooltip>
+        <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
+        <el-table-column label="用户 ID" min-width="150">
           <template #default="{ row }">
-            <el-button link type="primary" class="cell-link user-id" @click.stop="openUser(row)">
+            <span
+              class="user-id user-id-ellipsis"
+              :title="row.user_id"
+              @click.stop="openUser(row)"
+            >
               {{ row.user_id }}
-            </el-button>
+            </span>
           </template>
         </el-table-column>
         <el-table-column label="维度" width="130">
@@ -476,7 +476,6 @@ onBeforeUnmount(() => {
         <el-table-column label="形态" width="110">
           <template #default="{ row }">{{ variantLabels[row.variant] ?? row.variant }} #{{ row.variant_seq }}</template>
         </el-table-column>
-        <el-table-column prop="summary" label="摘要" min-width="260" show-overflow-tooltip />
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <span class="status-text" :class="statusClass(row.status)">
@@ -588,6 +587,21 @@ onBeforeUnmount(() => {
 
 .filter-link {
   cursor: pointer;
+}
+
+.user-id-ellipsis {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  cursor: pointer;
+}
+
+.user-id-ellipsis:hover {
+  color: var(--app-primary);
+  text-decoration: underline;
 }
 
 :deep(.el-table__row) {

@@ -56,6 +56,15 @@ function search(): void {
   void load()
 }
 
+function reset(): void {
+  action.value = ''
+  actor.value = ''
+  target.value = ''
+  since.value = null
+  until.value = null
+  search()
+}
+
 function onPage(next: number): void {
   page.value = next
   void load()
@@ -90,16 +99,34 @@ onMounted(load)
     </div>
 
     <el-card shadow="never" class="gap">
-      <div class="filters">
-        <el-select v-model="action" clearable placeholder="全部动作" class="filter-action" @change="search">
-          <el-option v-for="a in facets.actions" :key="a" :label="a" :value="a" />
-        </el-select>
-        <el-input v-model="actor" clearable placeholder="操作者" class="filter-text" @keyup.enter="search" />
-        <el-input v-model="target" clearable placeholder="对象前缀" class="filter-text" @keyup.enter="search" />
-        <el-date-picker v-model="since" type="datetime" placeholder="起始时间" class="filter-date" />
-        <el-date-picker v-model="until" type="datetime" placeholder="结束时间" class="filter-date" />
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-      </div>
+      <el-form label-position="top" class="filter-form" @submit.prevent>
+        <div class="filters">
+          <el-form-item label="动作">
+            <el-select v-model="action" clearable placeholder="全部动作" class="filter-action" @change="search">
+              <el-option v-for="a in facets.actions" :key="a" :label="a" :value="a" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="操作者">
+            <el-input v-model="actor" clearable placeholder="如 admin / api" class="filter-text" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="对象前缀">
+            <el-input v-model="target" clearable placeholder="如 entry:" class="filter-text" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item label="起始时间">
+            <el-date-picker v-model="since" type="datetime" placeholder="不限" class="filter-date" />
+          </el-form-item>
+          <el-form-item label="结束时间">
+            <el-date-picker v-model="until" type="datetime" placeholder="不限" class="filter-date" />
+          </el-form-item>
+        </div>
+        <div class="filter-actions">
+          <span class="muted">共 {{ total }} 条</span>
+          <div class="filter-buttons">
+            <el-button @click="reset">重置</el-button>
+            <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          </div>
+        </div>
+      </el-form>
     </el-card>
 
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="gap" />
@@ -115,7 +142,7 @@ onMounted(load)
           <template #default="{ row }">{{ formatDateTime(row.ts) }}</template>
         </el-table-column>
         <el-table-column label="操作者" width="130" prop="actor" />
-        <el-table-column label="动作" width="190" prop="action" />
+        <el-table-column label="动作" width="200" prop="action" show-overflow-tooltip />
         <el-table-column label="对象" min-width="240" prop="target" show-overflow-tooltip />
         <template #empty>
           <span class="muted">没有匹配的日志。</span>
@@ -154,19 +181,41 @@ onMounted(load)
   margin-top: 12px;
 }
 .filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px 14px;
+}
+.filters :deep(.el-form-item) {
+  margin: 0;
+}
+.filter-form :deep(.el-form-item__label) {
+  color: var(--app-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.filter-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--app-border);
+}
+.filter-buttons {
+  display: flex;
   align-items: center;
   gap: 8px;
 }
 .filter-action {
-  width: 190px;
+  width: 100%;
 }
 .filter-text {
-  width: 180px;
+  width: 100%;
 }
 .filter-date {
-  width: 190px;
+  width: 100%;
 }
 .detail {
   margin: 0;

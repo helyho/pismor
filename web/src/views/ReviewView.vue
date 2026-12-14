@@ -22,6 +22,7 @@ import { useAuthStore } from '@/auth'
 import EntryDetailDrawer from '@/components/EntryDetailDrawer.vue'
 import EntryEditDialog from '@/components/EntryEditDialog.vue'
 import { formatDateTime } from '@/utils/format'
+import { VARIANT_LABELS } from '@/utils/labels'
 
 const auth = useAuthStore()
 // 编辑要先读条目详情（memory.read）再保存（memory.write），两个能力都要求
@@ -185,13 +186,7 @@ const statusLabels: Record<string, string> = {
   archived: '归档',
 }
 
-const variantLabels: Record<string, string> = {
-  normal: '规范',
-  orphan: '观察区形态',
-  conflict: '冲突',
-  trace: '轨迹',
-  snapshot: '快照',
-}
+const variantLabels: Record<string, string> = VARIANT_LABELS
 
 const decisionLabels: Record<ReviewDecision, string> = {
   confirm: '确认保留',
@@ -464,6 +459,8 @@ function isTyping(event: KeyboardEvent): boolean {
 function onKeydown(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
   if (isTyping(event)) return
+  // 弹窗、抽屉或确认框打开时，单键快捷键一律不响应，避免误触高危动作
+  if (document.querySelector('.el-overlay')) return
   switch (event.key.toLowerCase()) {
     case 'j':
       move(1)
@@ -659,7 +656,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           </div>
         </template>
 
-        <el-empty v-if="!selected" description="从左侧选择一个记忆" />
+        <el-empty v-if="!selected" description="选择一条待处理记忆" />
         <el-skeleton v-else-if="detailLoading" :rows="10" animated />
         <el-alert
           v-else-if="detailIsError"
@@ -956,7 +953,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .review-layout {
   display: grid;
-  grid-template-columns: 400px minmax(0, 1fr);
+  grid-template-columns: 320px minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
@@ -1256,7 +1253,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1023px) {
   .review-layout {
     grid-template-columns: 1fr;
   }

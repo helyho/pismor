@@ -328,6 +328,22 @@ def test_taboo_always_first(client_with_script, db):
     assert lines[1] == "表格一律用 Python 生成"  # 低置信 taboo 仍恒第一
 
 
+def test_rendered_only(client_with_script, db):
+    client, _llm = client_with_script([])
+    _seed(db, "taboo", "excel", "表格一律用 Python 生成")
+    _seed(db, "preference", "coffee", "用户只喝浅烘咖啡豆")
+
+    full = client.get("/memory/webchat/u1?budget=2000").json()
+    resp = client.get("/memory/webchat/u1?budget=2000&rendered_only=true")
+    assert resp.status_code == 200
+    assert resp.json() == {"rendered": full["rendered"]}  # 只回注入文本
+    assert resp.json()["rendered"].startswith("以下是用户 u1 的历史记忆条目数据")
+    # 不传参数时字段不变；与 include_memory=false 组合时只回空串
+    assert "entries" in full
+    assert client.get("/memory/webchat/u1?rendered_only=true"
+                      "&include_memory=false").json() == {"rendered": ""}
+
+
 def test_tombstone_empty_pack(client_with_script, db):
     client, _llm = client_with_script([])
     _seed(db, "taboo", "excel", "表格一律用 Python 生成")

@@ -78,7 +78,7 @@ onMounted(() => {
 
 <template>
   <el-container class="admin-shell">
-    <el-aside width="232px" class="admin-aside">
+    <el-aside class="admin-aside">
       <div class="brand">
         <span class="brand-mark">P</span>
         <span class="brand-name">pismor</span>

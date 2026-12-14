@@ -73,6 +73,15 @@ onMounted(load)
 
 <template>
   <div class="merge-page">
+    <div class="page-head">
+      <div>
+        <h2>归并任务</h2>
+        <p class="page-subtitle">
+          taboo 条目过多的用户会生成归并任务，按主题分布决定每条主题保留哪一条。
+        </p>
+      </div>
+      <el-button :loading="loading" @click="load">刷新</el-button>
+    </div>
     <div class="merge-toolbar">
       <el-select v-model="status" style="width: 160px" @change="load">
         <el-option label="待处理" value="open" />
@@ -80,7 +89,6 @@ onMounted(load)
         <el-option label="已忽略" value="dismissed" />
         <el-option label="全部" value="" />
       </el-select>
-      <el-button :loading="loading" @click="load">刷新</el-button>
       <span class="muted">共 {{ total }} 条</span>
     </div>
 
